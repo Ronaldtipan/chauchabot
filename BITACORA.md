@@ -9,7 +9,7 @@ Plan de 7 días: APK (React Native + Expo) + servidor Python/FastAPI + Gemini + 
 | 3 | App Expo: inicio de sesión, configuración inicial y chat; APK de prueba |
 | 4 | Pantallas de Resumen, Cobros y Cotizaciones |
 | 5 | Recordatorios de cobros (notificaciones locales) y PDF de la cotización |
-| 6 | Servidor en línea, APK final y pruebas con casos reales |
+| 6 | Servidor en línea, panel de administrador (/admin), APK final y pruebas con casos reales |
 | 7 | Margen para errores, ensayo y video de respaldo |
 
 ## Día 1: el cerebro del agente
@@ -37,4 +37,87 @@ Archivos del día:
 - `servidor/.env.ejemplo`: plantilla de las claves.
 - `.gitignore`: evita subir las claves a GitHub.
 
+Estado: **Día 1 completado** el 9 de diciembre de 2026. El agente registró «Hoy me pagaron 40 por pintar y gasté 12 en materiales» en Firestore, calculó una ganancia de $28,00 y el código quedó en github.com/Ronaldtipan/chauchabot.
+
 Concepto clave del día: **llamadas a funciones (function calling)**. Gemini no guarda nada por sí mismo: lee el mensaje, decide qué herramienta usar y con qué datos, y el servidor la ejecuta.
+
+### Decisiones de diseño de la cotización (9 dic 2026, tarde)
+
+- Una sola tabla de materiales, donde también entran trabajos con precio directo (por ejemplo, «Instalación de luz: 1 global, $200,00»).
+- La mano de obra es un valor aparte y opcional: si el trabajador lo pone, se suma al total; si lo deja vacío, no aparece y la cotización queda como «Solo materiales».
+- Se quitan los imprevistos, la forma de pago, las condiciones y el tiempo estimado.
+- El PDF lleva datos del trabajador, cliente y trabajo, fechas de emisión y validez, tabla, subtotal de materiales, mano de obra (si hay), total y firmas.
+- Las correcciones se hacen hablando con el agente: «cambia el cemento a 90 sacos», «quita la mano de obra», «me equivoqué, eran 45 y no 40». Para eso, en el Día 2 se suman herramientas para corregir o borrar movimientos y para editar cotizaciones; cada cambio genera el PDF de nuevo.
+- Se actualizó la pantalla de Cotizaciones de la APK con este formato (N.º 004, total $3.403,00).
+
+## Día 2: las funciones avanzadas
+
+Meta: que el agente maneje el perfil y la meta de ahorro, corrija errores, controle los cobros pendientes, haga y edite cotizaciones, y entienda fotos de recibos y notas de voz.
+
+Herramientas nuevas (19 en total):
+
+| Grupo | Herramientas |
+| --- | --- |
+| Ingresos y gastos | registrar_movimiento, ver_balance, ver_ultimos_movimientos, corregir_movimiento, borrar_movimiento |
+| Cobros | anotar_cobro, ver_cobros_pendientes, marcar_cobrado (registra el ingreso solo) |
+| Perfil y meta | configurar_perfil, ver_perfil, apartar_ahorro, ver_meta |
+| Cotizaciones | crear_cotizacion, listar_cotizaciones, ver_cotizacion, agregar_item, cambiar_item, quitar_item, poner_mano_obra |
+
+Otros cambios:
+
+- Ruta nueva `/chat-archivo` para enviar una foto o una nota de voz; el agente dice lo que entendió y pide confirmación antes de guardar.
+- Cada mensaje lleva la fecha de hoy, para que el agente entienda «el viernes» o «la próxima semana».
+- Nueva librería: `python-multipart` (para recibir archivos).
+
+| Paso | Prueba | Captura para el informe |
+| --- | --- | --- |
+| 1 | Reemplazar archivos e instalar `python-multipart` | Terminal con la instalación |
+| 2 | Configurar el perfil y la meta por chat | Respuesta del agente |
+| 3 | Registrar un ingreso y apartar el ahorro | Respuesta del agente |
+| 4 | Corregir un monto equivocado | Respuesta del agente |
+| 5 | Anotar un cobro, ver pendientes y marcarlo como pagado | Respuestas del agente |
+| 6 | Crear la cotización de la casa y luego editarla | Respuestas del agente |
+| 7 | Preguntar cuándo se cumple la meta | Respuesta del agente |
+| 8 | Enviar la foto de un recibo y una nota de voz | Respuestas de /chat-archivo |
+| 9 | Revisar en Firestore las colecciones nuevas | cobros, ahorros y cotizaciones |
+| 10 | Subir el Día 2 a GitHub | Commit en GitHub |
+
+### Problema encontrado en el Día 2
+
+- Error **429 RESOURCE_EXHAUSTED**: se acabaron las solicitudes diarias gratuitas del modelo Gemini Flash (límite de 20 por día en ese modelo). Cada mensaje con herramientas gasta 2 o 3 solicitudes, porque el modelo pide la herramienta y luego responde con el resultado.
+- Solución: cambiar `GEMINI_MODEL` en `.env` por un modelo Flash-Lite, que tiene su propio límite diario, y reiniciar el servidor. El límite se renueva cada día a la medianoche de Pacífico (3:00 a. m. en Ecuador).
+
+### Control de uso (9 dic 2026)
+
+- Límite diario **por persona** (`LIMITE_MENSAJES_DIA`, 40 por defecto): cada usuario tiene su propio contador en `usuarios/{id}/uso/{fecha}`. Si Luis llega a su límite, Carlos sigue usando el agente con normalidad.
+- Ruta nueva `GET /uso/{usuario_id}`: cuántos mensajes lleva y cuántos le quedan hoy.
+- Si Gemini se queda sin cuota, el usuario ve un mensaje amable en vez de un error técnico.
+- Modelo por defecto: `gemini-3.5-flash-lite`.
+- Límites gratuitos revisados en AI Studio (nivel gratuito, por proyecto):
+
+  | Modelo | Por minuto (RPM) | Por día (RPD) |
+  | --- | --- | --- |
+  | Gemini 3.6 Flash (el de la prueba 2) | 5 | 20 |
+  | Gemini 3.5 Flash Lite (el que usamos ahora) | 15 | 500 |
+
+- Cálculo para 4 personas: 500 ÷ 3 solicitudes por mensaje ≈ 166 mensajes al día ÷ 4 ≈ **40 mensajes por persona**. Se configuró `LIMITE_MENSAJES_DIA=40`.
+- El contador diario de Gemini se reinicia a las 3:00 a. m. (hora de Ecuador).
+- Respaldo: Gemini 3.1 Flash Lite tiene otros 500 por día aparte, por si algún día se acaban.
+- Decisión: por ahora **todos los usuarios tienen todas las funciones gratis** (fotos, audios, cotizaciones en PDF, cobros y meta). El único control es el límite diario de mensajes por persona. Los planes gratis y premium, y el cobro con el sistema de pagos de Google Play, se agregan cuando la app se publique en Play Store.
+
+### Problema 2 encontrado en el Día 2: centavos de más en el perfil
+
+- Al revisar Firestore se vio `meta_monto: 200.01` y `porcentaje_ahorro: 10.01`, aunque el usuario dijo 200 dólares y 10 %. Por eso el agente respondía «tu meta de $200,01».
+- Causa: en la prueba 1 (todavía con Gemini 3.6 Flash) el modelo envió los números con 0,01 de más al llamar a `configurar_perfil`. El código guardaba lo que recibía.
+- Primer intento: se agregó una regla a las instrucciones del agente («envía los números exactamente como los dijo el usuario»). El agente respondió «ya guardé tu meta de $200,00», pero en Firestore seguía 200.01: no bastaba con pedírselo.
+- Solución definitiva en el código: la meta y el porcentaje ahora son **números enteros** en la herramienta `configurar_perfil`. Si el modelo intenta mandar 200.01, la herramienta lo rechaza y el modelo vuelve a intentar con 200.
+- Además, la terminal del servidor ahora muestra cada herramienta que el agente decide usar y con qué datos (por ejemplo `usó configurar_perfil con {"meta_monto": 200, "porcentaje_ahorro": 10}`). Así se puede comprobar qué hizo el agente de verdad y no solo lo que dice.
+- Lección: revisar la base de datos además de la respuesta del chat, porque un dato mal guardado no siempre se nota en la conversación.
+
+### Problema 3 encontrado en el Día 2: audio sin extensión
+
+- La foto del recibo funcionó: el agente leyó el comprobante ($20,00), preguntó antes de registrar y, al responder «Sí», usó `registrar_movimiento`.
+- El audio falló con «Tipo de archivo no permitido: application/octet-stream». El archivo de la grabadora se llamaba `voice_09-12-2026_18-04-45`, **sin extensión** (.mp3, .m4a…), y el navegador no supo qué tipo era.
+- Solución: el servidor ahora reconoce el tipo de archivo por sus **primeros bytes** (la «firma» de cada formato: JPG, PNG, WEBP, HEIC, MP3, M4A, OGG, WAV, AAC, FLAC), aunque no tenga extensión. Se probó con 9 formatos sin extensión y todos se reconocieron.
+- La terminal muestra qué tipo detectó (`[archivo:prueba1] voice_... -> audio/...`). Si llega un formato que Gemini no puede escuchar, el usuario recibe un mensaje claro en vez de un error técnico.
+
