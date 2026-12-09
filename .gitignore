@@ -1,0 +1,11 @@
+# Claves: NUNCA subir a GitHub
+.env
+firebase-key.json
+
+# Python
+venv/
+__pycache__/
+
+# App (Expo)
+node_modules/
+.expo/
