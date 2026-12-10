@@ -1,0 +1,51 @@
+{
+  "expo": {
+    "name": "ChauchaBot",
+    "slug": "chauchabot",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F7F5EF",
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "com.ronaldtipan.chauchabot",
+      "adaptiveIcon": {
+        "backgroundColor": "#10292E",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "ChauchaBot usa el micrófono para que le dictes tus ingresos y gastos."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "ChauchaBot usa tus fotos para leer recibos y facturas.",
+          "cameraPermission": "ChauchaBot usa la cámara para tomar fotos de tus recibos.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
+    ]
+  }
+}

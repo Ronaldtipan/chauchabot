@@ -1,0 +1,24 @@
+# Archivos que NO se suben a Expo (EAS) cuando se arma la APK.
+# Si este archivo existe, EAS lo usa en lugar de .gitignore.
+# Diferencia con .gitignore: aquí SÍ se sube app/src/config.js, porque la APK lo necesita.
+
+# El servidor no hace falta para armar la app (y tiene las claves)
+servidor/
+.env
+firebase-key.json
+
+# Python
+venv/
+__pycache__/
+
+# App (Expo)
+node_modules/
+.expo/
+dist/
+web-build/
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+.DS_Store

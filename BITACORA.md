@@ -121,3 +121,63 @@ Otros cambios:
 - Solución: el servidor ahora reconoce el tipo de archivo por sus **primeros bytes** (la «firma» de cada formato: JPG, PNG, WEBP, HEIC, MP3, M4A, OGG, WAV, AAC, FLAC), aunque no tenga extensión. Se probó con 9 formatos sin extensión y todos se reconocieron.
 - La terminal muestra qué tipo detectó (`[archivo:prueba1] voice_... -> audio/...`). Si llega un formato que Gemini no puede escuchar, el usuario recibe un mensaje claro en vez de un error técnico.
 
+---
+
+## Día 3 (9 dic 2026): app móvil con Expo
+
+### Qué se construyó
+
+| Parte | Qué hace |
+| --- | --- |
+| `app/` (Expo SDK 58, React Native) | App Android con 3 pantallas: inicio de sesión, configuración inicial y chat. Abajo tiene las pestañas Chat, Resumen, Cobros y Cotizar (las tres últimas se construyen en el Día 4). |
+| Inicio de sesión | Firebase Authentication con correo y contraseña, usando su API REST desde la app. La sesión se guarda cifrada en el celular con `expo-secure-store` y el token se renueva solo cada hora. |
+| Configuración inicial | Nombre, oficio, teléfono, meta de ahorro (monto y fecha con calendario), porcentaje a apartar y gastos fijos del mes. Se guarda con `PUT /perfil`. |
+| Chat | Texto, foto de recibos (cámara o galería) y notas de voz grabadas en AAC. Muestra negritas y viñetas, respuestas rápidas «Sí / No» cuando el agente pregunta algo y cuántos mensajes quedan en el día. |
+| Servidor (`main.py`) | Cada pedido de la app trae el token de Firebase; el servidor lo verifica con `firebase-admin` y usa el `uid` como usuario. Rutas nuevas: `GET /perfil`, `PUT /perfil`, `GET /uso`. Con `MODO_PRUEBAS=1` se sigue pudiendo probar desde /docs con un `usuario_id`. |
+
+### Decisiones
+
+- **Seguridad:** la app nunca manda el `usuario_id` por su cuenta; el servidor lo saca del token verificado, así nadie puede leer los datos de otra persona cambiando un número.
+- **Sin librerías pesadas:** la navegación entre pantallas se hace con el estado de React (sin librería de navegación) y el inicio de sesión con la API REST de Firebase (sin el SDK de Firebase en la app).
+- **Teclado:** mientras se escribe se esconden las pestañas de abajo para dejarle espacio al chat (ver «Problema 1 del Día 3»).
+- **Conexión en pruebas:** el servidor se enciende con `--host 0.0.0.0` y la app usa la IP de la compu en el mismo Wi-Fi (`app/src/config.js`, que no se sube a GitHub).
+- **Seguridad del inicio de sesión:** al crear la cuenta, la contraseña debe tener entre 6 y 12 caracteres, una mayúscula, una minúscula y un número (la app muestra una lista que se va marcando) y hay que repetirla. Hay «ojito» para ver u ocultar la contraseña y la opción «¿Olvidaste tu contraseña?», que hace que Firebase envíe un correo para crear una nueva.
+
+### Problema 1 encontrado en el Día 3: espacio en blanco al abrir el teclado
+
+- Al escribir en el chat aparecía un espacio en blanco grande entre la caja de texto y el teclado, y la conversación quedaba casi tapada.
+- Causa: se asumió que en Android (pantalla de borde a borde) la ventana no se achica con el teclado y se agregó a mano un espacio del alto del teclado. En el celular real Android **sí** achica la ventana, así que el espacio quedaba doble.
+- Solución: en Android ya no se agrega espacio extra (solo en iOS). Además, la conversación ahora es una lista invertida: lo más nuevo queda siempre abajo y a la vista, aunque la pantalla se achique.
+- Lección: lo que dice la documentación general no reemplaza probar en el celular real.
+
+### Problema 2 encontrado en el Día 3: la foto y el audio no se enviaban
+
+- Los mensajes de texto funcionaban, pero al mandar una foto o una nota de voz la app decía «No me pude conectar con el servidor», y en la terminal del servidor no llegaba nada.
+- Causa: en Expo SDK 58, la función `fetch` de la app es la de Expo, y esa versión **no acepta archivos del celular** en el formato `{ uri, name, type }` que usa React Native; fallaba antes de salir del celular. (Se encontró leyendo el código de Expo: «`uri` is not supported for React Native's FormData».)
+- Solución: para subir archivos la app usa `XMLHttpRequest`, que sí es el de React Native y sí acepta ese formato. Los mensajes de texto siguen con `fetch`.
+
+### Problema 3 encontrado en el Día 3: se podía guardar cualquier dato
+
+- En la configuración se podía escribir un teléfono de 19 dígitos, un nombre con números o montos sin límite, y se guardaban igual.
+- Solución en la app: cada campo se revisa antes de guardar y, si algo está mal, se marca en rojo con el motivo. Nombre y oficio: solo letras (2 a 40). Teléfono: solo números, celular de 10 dígitos (09…) o fijo de 9 (02… a 07…). Meta: de $1 a $100.000, y si hay monto debe haber fecha (y al revés). Gastos fijos: hasta 10, con monto de $0,01 a $10.000 y máximo 2 decimales. Los campos numéricos no dejan escribir letras.
+- Solución en el servidor: las mismas reglas se revisan otra vez en `PUT /perfil` (con Pydantic), por si alguien intenta saltarse la app.
+
+### Problema 4 encontrado en el Día 3: una cuenta borrada seguía entrando
+
+- Se borró una cuenta en Firebase Authentication, pero la app que ya tenía la sesión abierta seguía funcionando.
+- Causa: el token de sesión dura 1 hora y el servidor solo revisaba que la firma del token fuera válida, no que la cuenta siguiera existiendo.
+- Solución: el servidor ahora verifica el token con `check_revoked=True`, que también confirma que la cuenta exista y no esté desactivada. Si se borra la cuenta, la app vuelve al inicio de sesión en el siguiente mensaje.
+- Nota: los datos del usuario (Firestore) y su cuenta (Authentication) se borran por separado; en el Día 6 el panel de administrador tendrá un botón que borra las dos cosas juntas.
+
+### Pruebas del Día 3 en el celular
+
+- Inicio de sesión, creación de cuenta (con reglas de contraseña), configuración inicial con validaciones y chat: funcionan.
+- Foto de un recibo y nota de voz desde la app: funcionan (después de los arreglos de los problemas 1 a 4).
+
+### APK de prueba (EAS Build)
+
+- `app/eas.json`: el perfil `preview` arma una **APK** instalable (`buildType: apk`); el perfil `production` queda para la versión de Google Play.
+- `.easignore` (en la raíz del repositorio): le dice a EAS qué no subir. Se excluye la carpeta `servidor/` y las claves; sí se sube `app/src/config.js`, que la APK necesita.
+- Comando: `npx eas-cli@latest build -p android --profile preview` (se arma en la nube de Expo y al final da un enlace para descargar la APK).
+- Esta APK de prueba usa la IP de la compu, así que solo funciona en el mismo Wi-Fi y con el servidor encendido. La versión para los demás usuarios usará el servidor en línea (Día 6).
+
