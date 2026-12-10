@@ -84,6 +84,27 @@ export const guardarPerfil = (perfil) => pedir('/perfil', { metodo: 'PUT', cuerp
 export const obtenerUso = () => pedir('/uso');
 export const enviarMensaje = (mensaje) => pedir('/chat', { metodo: 'POST', cuerpo: { mensaje } });
 
+// Pantallas Resumen, Cobros y Cotizar (no gastan mensajes del agente)
+export const obtenerResumen = () => pedir('/resumen');
+export const obtenerCobros = () => pedir('/cobros');
+export const marcarCobrado = (id) => pedir(`/cobros/${encodeURIComponent(id)}/cobrado`, { metodo: 'POST' });
+export const cambiarFechaCobro = (id, fecha) =>
+  pedir(`/cobros/${encodeURIComponent(id)}/fecha`, { metodo: 'PUT', cuerpo: { fecha_cobro: fecha || null } });
+export const editarCobro = (id, { cliente, concepto, monto }) =>
+  pedir(`/cobros/${encodeURIComponent(id)}`, { metodo: 'PUT', cuerpo: { cliente, concepto, monto } });
+export const borrarCobro = (id) => pedir(`/cobros/${encodeURIComponent(id)}`, { metodo: 'DELETE' });
+// Ingresos y gastos entre dos fechas (AAAA-MM-DD); tipo y categoría son opcionales
+export function obtenerMovimientos({ desde, hasta, tipo, categoria }) {
+  const partes = { desde, hasta, tipo, categoria };
+  const consulta = Object.entries(partes)
+    .filter(([, valor]) => valor)
+    .map(([clave, valor]) => `${clave}=${encodeURIComponent(valor)}`)
+    .join('&');
+  return pedir(`/movimientos?${consulta}`);
+}
+export const obtenerCotizaciones = () => pedir('/cotizaciones');
+export const obtenerCotizacion = (numero) => pedir(`/cotizaciones/${numero}`);
+
 // Foto o nota de voz: { uri, nombre, tipo }
 export function enviarArchivo({ uri, nombre, tipo }, mensaje = '') {
   // Android necesita la ruta con «file://» adelante

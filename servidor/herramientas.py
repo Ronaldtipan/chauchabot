@@ -106,17 +106,17 @@ def crear_herramientas(usuario_id: str) -> list:
         """Calcula los ingresos, los gastos y la ganancia del trabajador en un periodo.
 
         Args:
-            periodo: "hoy", "semana" (últimos 7 días) o "mes" (últimos 30 días).
+            periodo: "hoy", "semana" (los últimos 7 días, contando hoy) o "mes" (los últimos 30 días, contando hoy).
         """
-        momento = ahora()
+        inicio_hoy = ahora().replace(hour=0, minute=0, second=0, microsecond=0)
         periodo = (periodo or "semana").lower().strip()
         if periodo == "hoy":
-            desde = momento.replace(hour=0, minute=0, second=0, microsecond=0)
+            desde = inicio_hoy
         elif periodo == "mes":
-            desde = momento - timedelta(days=30)
+            desde = inicio_hoy - timedelta(days=29)
         else:
             periodo = "semana"
-            desde = momento - timedelta(days=7)
+            desde = inicio_hoy - timedelta(days=6)
 
         ingresos = 0.0
         gastos = 0.0
@@ -131,6 +131,8 @@ def crear_herramientas(usuario_id: str) -> list:
 
         return {
             "periodo": periodo,
+            "desde": desde.date().isoformat(),
+            "hasta": hoy().isoformat(),
             "ingresos": redondear(ingresos),
             "gastos": redondear(gastos),
             "ganancia": redondear(ingresos - gastos),
@@ -157,6 +159,53 @@ def crear_herramientas(usuario_id: str) -> list:
                 "fecha": m["fecha"].astimezone(ZONA_ECUADOR).strftime("%d/%m/%Y %H:%M"),
             })
         return {"movimientos": lista}
+
+    def ver_movimientos_entre(desde: str, hasta: str, tipo: Optional[str] = None, categoria: Optional[str] = None) -> dict:
+        """Muestra los ingresos y gastos entre dos fechas, con sus totales y los gastos por categoría.
+        Úsala cuando el usuario pregunte por fechas exactas, por ejemplo "¿cuánto gasté en pasajes del 1 al 15?".
+
+        Args:
+            desde: primera fecha, en formato AAAA-MM-DD.
+            hasta: última fecha (incluida), en formato AAAA-MM-DD.
+            tipo: "ingreso" o "gasto" para ver solo uno de los dos; vacío para ver ambos.
+            categoria: para ver una sola categoría de gasto (materiales, transporte, comida, herramientas, servicios, otros).
+        """
+        try:
+            fecha_desde, fecha_hasta = date.fromisoformat(desde), date.fromisoformat(hasta)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "Las fechas deben tener el formato AAAA-MM-DD."}
+        if fecha_desde > fecha_hasta:
+            fecha_desde, fecha_hasta = fecha_hasta, fecha_desde
+        if (fecha_hasta - fecha_desde).days > 366:
+            return {"ok": False, "error": "El rango no puede pasar de un año."}
+        inicio = datetime.combine(fecha_desde, datetime.min.time(), ZONA_ECUADOR)
+        fin = datetime.combine(fecha_hasta + timedelta(days=1), datetime.min.time(), ZONA_ECUADOR)
+        consulta = movimientos.where(filter=FieldFilter("fecha", ">=", inicio)).where(filter=FieldFilter("fecha", "<", fin))
+
+        tipo = (tipo or "").lower().strip() or None
+        categoria = (categoria or "").lower().strip() or None
+        lista, ingresos, gastos, por_categoria = [], 0.0, 0.0, {}
+        for doc in consulta.stream():
+            m = doc.to_dict()
+            if tipo and m["tipo"] != tipo:
+                continue
+            if categoria and m["categoria"] != categoria:
+                continue
+            if m["tipo"] == "ingreso":
+                ingresos += m["monto"]
+            else:
+                gastos += m["monto"]
+                por_categoria[m["categoria"]] = redondear(por_categoria.get(m["categoria"], 0) + m["monto"])
+            fecha = m["fecha"].astimezone(ZONA_ECUADOR)
+            lista.append({"id": doc.id, "tipo": m["tipo"], "monto": m["monto"], "concepto": m["concepto"],
+                          "categoria": m["categoria"], "dia": fecha.date().isoformat(), "hora": fecha.strftime("%H:%M"),
+                          "_orden": fecha.isoformat()})
+        lista.sort(key=lambda x: x.pop("_orden"), reverse=True)
+        return {
+            "ok": True, "desde": fecha_desde.isoformat(), "hasta": fecha_hasta.isoformat(),
+            "ingresos": redondear(ingresos), "gastos": redondear(gastos), "ganancia": redondear(ingresos - gastos),
+            "cantidad": len(lista), "gastos_por_categoria": por_categoria, "movimientos": lista[:200],
+        }
 
     def corregir_movimiento(
         movimiento_id: str,
@@ -221,14 +270,20 @@ def crear_herramientas(usuario_id: str) -> list:
     # Cobros pendientes
     # ------------------------------------------------------------------
 
-    def anotar_cobro(cliente: str, concepto: str, monto: float, fecha_cobro: str = "") -> dict:
-        """Anota dinero que un cliente le debe al trabajador.
+    def mismo_nombre(a: str, b: str) -> bool:
+        return " ".join((a or "").lower().split()) == " ".join((b or "").lower().split())
+
+    def anotar_cobro(cliente: str, concepto: str, monto: float, fecha_cobro: str = "", repetido: bool = False) -> dict:
+        """Anota una deuda NUEVA: dinero que un cliente le debe al trabajador.
+        No sirve para corregir un cobro que ya existe: para eso usa corregir_cobro.
 
         Args:
             cliente: nombre del cliente, por ejemplo "Don Luis".
             concepto: por qué le debe, por ejemplo "arreglo de puerta".
             monto: valor en dólares.
             fecha_cobro: fecha acordada para cobrar en formato AAAA-MM-DD, o vacío si no hay fecha.
+            repetido: déjalo en false. Ponlo en true solo si el usuario confirmó que es OTRA deuda
+                del mismo cliente por el mismo monto.
         """
         if monto is None or float(monto) <= 0:
             return {"ok": False, "error": "El monto debe ser mayor que cero."}
@@ -237,6 +292,17 @@ def crear_herramientas(usuario_id: str) -> list:
                 date.fromisoformat(fecha_cobro)
             except ValueError:
                 return {"ok": False, "error": "La fecha debe tener el formato AAAA-MM-DD."}
+        if not repetido:
+            for doc in cobros.where(filter=FieldFilter("estado", "==", "pendiente")).stream():
+                c = doc.to_dict()
+                if mismo_nombre(c.get("cliente"), cliente) and abs(c.get("monto", 0) - redondear(monto)) < 0.005:
+                    return {
+                        "ok": False,
+                        "error": "Ya hay un cobro pendiente igual. NO se anotó nada.",
+                        "cobro_existente": {"id": doc.id, "cliente": c["cliente"], "concepto": c["concepto"], "monto": c["monto"]},
+                        "que_hacer": "Si el usuario quiere cambiar ese cobro, usa corregir_cobro con su id. "
+                                     "Si confirma que es otra deuda distinta, vuelve a llamar con repetido=true.",
+                    }
         _, ref = cobros.add({
             "cliente": cliente.strip(),
             "concepto": concepto.strip(),
@@ -267,6 +333,79 @@ def crear_herramientas(usuario_id: str) -> list:
                           "monto": c["monto"], "fecha_cobro": c.get("fecha_cobro", ""), "aviso": aviso})
         lista.sort(key=lambda x: x["fecha_cobro"] or "9999-12-31")
         return {"total_pendiente": redondear(total), "cobros": lista}
+
+    def cambiar_fecha_cobro(cobro_id: str, fecha_cobro: str) -> dict:
+        """Cambia la fecha en que el cliente va a pagar un cobro pendiente.
+
+        Args:
+            cobro_id: id del cobro (sale de ver_cobros_pendientes).
+            fecha_cobro: nueva fecha en formato AAAA-MM-DD, o vacío para dejarlo sin fecha.
+        """
+        if fecha_cobro:
+            try:
+                date.fromisoformat(fecha_cobro)
+            except ValueError:
+                return {"ok": False, "error": "La fecha debe tener el formato AAAA-MM-DD."}
+        ref = cobros.document(cobro_id)
+        doc = ref.get()
+        if not doc.exists:
+            return {"ok": False, "error": "No encontré ese cobro."}
+        c = doc.to_dict()
+        if c["estado"] != "pendiente":
+            return {"ok": False, "error": "Ese cobro ya está pagado."}
+        ref.update({"fecha_cobro": fecha_cobro or ""})
+        return {"ok": True, "cliente": c["cliente"], "monto": c["monto"], "fecha_cobro": fecha_cobro or ""}
+
+    def corregir_cobro(cobro_id: str, cliente: Optional[str] = None, concepto: Optional[str] = None,
+                       monto: Optional[float] = None) -> dict:
+        """Corrige un cobro pendiente que ya existe: el cliente, el concepto o el monto.
+        Solo cambia los datos que se envían. Úsala siempre que el usuario corrija un cobro,
+        en vez de anotar uno nuevo.
+
+        Args:
+            cobro_id: id del cobro (sale de ver_cobros_pendientes o de anotar_cobro).
+            cliente: nuevo nombre del cliente, o vacío para no cambiarlo.
+            concepto: nuevo concepto, o vacío para no cambiarlo.
+            monto: nuevo valor en dólares, o vacío para no cambiarlo.
+        """
+        ref = cobros.document(cobro_id)
+        doc = ref.get()
+        if not doc.exists:
+            return {"ok": False, "error": "No encontré ese cobro."}
+        antes = doc.to_dict()
+        if antes["estado"] != "pendiente":
+            return {"ok": False, "error": "Ese cobro ya está pagado; no se puede corregir."}
+        cambios = {}
+        if cliente and cliente.strip():
+            cambios["cliente"] = cliente.strip()
+        if concepto and concepto.strip():
+            cambios["concepto"] = concepto.strip()
+        if monto is not None:
+            if float(monto) <= 0:
+                return {"ok": False, "error": "El monto debe ser mayor que cero."}
+            cambios["monto"] = redondear(monto)
+        if not cambios:
+            return {"ok": False, "error": "No me dijiste qué cambiar."}
+        ref.update(cambios)
+        despues = {**antes, **cambios}
+        campos = ("cliente", "concepto", "monto")
+        return {"ok": True, "antes": {k: antes[k] for k in campos}, "ahora": {k: despues[k] for k in campos}}
+
+    def borrar_cobro(cobro_id: str) -> dict:
+        """Borra un cobro pendiente anotado por error o repetido. No registra ningún ingreso.
+
+        Args:
+            cobro_id: id del cobro (sale de ver_cobros_pendientes).
+        """
+        ref = cobros.document(cobro_id)
+        doc = ref.get()
+        if not doc.exists:
+            return {"ok": False, "error": "No encontré ese cobro."}
+        c = doc.to_dict()
+        if c["estado"] != "pendiente":
+            return {"ok": False, "error": "Ese cobro ya está pagado; no se puede borrar."}
+        ref.delete()
+        return {"ok": True, "borrado": {k: c[k] for k in ("cliente", "concepto", "monto")}}
 
     def marcar_cobrado(cobro_id: str) -> dict:
         """Marca un cobro como pagado y registra automáticamente el ingreso.
@@ -544,8 +683,8 @@ def crear_herramientas(usuario_id: str) -> list:
         return {"ok": True, "cotizacion": resumen(datos)}
 
     return [
-        registrar_movimiento, ver_balance, ver_ultimos_movimientos, corregir_movimiento, borrar_movimiento,
-        anotar_cobro, ver_cobros_pendientes, marcar_cobrado,
+        registrar_movimiento, ver_balance, ver_ultimos_movimientos, ver_movimientos_entre, corregir_movimiento, borrar_movimiento,
+        anotar_cobro, ver_cobros_pendientes, corregir_cobro, borrar_cobro, cambiar_fecha_cobro, marcar_cobrado,
         configurar_perfil, ver_perfil, apartar_ahorro, ver_meta,
         crear_cotizacion, listar_cotizaciones, ver_cotizacion, agregar_item, cambiar_item, quitar_item, poner_mano_obra,
     ]

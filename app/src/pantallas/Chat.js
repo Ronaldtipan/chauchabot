@@ -26,6 +26,17 @@ const OPCIONES_AUDIO = {
   web: {},
 };
 
+// Los botones «Sí / No» solo aparecen cuando el agente pide confirmar algo,
+// no en preguntas abiertas como «¿Te puedo ayudar con algo más?» o «¿Cuánto cobraste?»
+function pideConfirmacion(texto = '') {
+  const pregunta = texto.slice(texto.lastIndexOf('¿')).toLowerCase();
+  if (!texto.includes('¿')) return false;
+  if (/algo más|en qué más|qué más|ayudar|ayudo|otro movimiento|otra cosa/.test(pregunta)) return false;
+  if (/,[^,]*\bo\b/.test(pregunta)) return false; // varias opciones: «ver, modificar o crear»
+  if (/^¿\s*(qué|cuál|cuáles|cuánto|cuánta|cuántos|cuántas|cuándo|dónde|quién|quiénes|cómo|para qué|por qué|a quién)\b/.test(pregunta)) return false;
+  return true;
+}
+
 let siguienteId = 1;
 const nuevoId = () => String(siguienteId++);
 const minutos = (seg) => `${Math.floor(seg / 60)}:${String(Math.floor(seg % 60)).padStart(2, '0')}`;
@@ -57,7 +68,7 @@ function Burbuja({ item }) {
   );
 }
 
-export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion }) {
+export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion, borrador, alUsarBorrador }) {
   const margen = useSafeAreaInsets();
   const teclado = useEspacioTeclado();
   const [mensajes, setMensajes] = useState([
@@ -74,6 +85,15 @@ export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion }) {
   const estadoGrabadora = useAudioRecorderState(grabadora, 250);
   const [grabando, setGrabando] = useState(false);
   const lista = useRef(null);
+  const entrada = useRef(null);
+
+  // Texto que llega desde otra pantalla (por ejemplo, «Corregir en el chat» de una cotización)
+  useEffect(() => {
+    if (!borrador) return;
+    setTexto(borrador);
+    alUsarBorrador?.();
+    setTimeout(() => entrada.current?.focus(), 300);
+  }, [borrador, alUsarBorrador]);
 
   useEffect(() => {
     obtenerUso()
@@ -161,7 +181,7 @@ export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion }) {
   }
 
   const ultimo = mensajes[mensajes.length - 1];
-  const mostrarRespuestasRapidas = !esperando && !grabando && ultimo?.de === 'agente' && ultimo.texto?.includes('¿') && mensajes.length > 1;
+  const mostrarRespuestasRapidas = !esperando && !grabando && ultimo?.de === 'agente' && mensajes.length > 1 && pideConfirmacion(ultimo.texto);
 
   return (
     <View style={{ flex: 1, backgroundColor: colores.crema }}>
@@ -233,6 +253,7 @@ export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion }) {
               <Ionicons name="camera-outline" size={26} color={colores.verde} />
             </Pressable>
             <TextInput
+              ref={entrada}
               style={estilos.entrada}
               value={texto}
               onChangeText={setTexto}

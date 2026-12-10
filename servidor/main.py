@@ -17,10 +17,11 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from firebase_admin import auth as firebase_auth
+from firebase_admin import firestore
 from pydantic import BaseModel, Field
 
 from agente import responder
-from herramientas import db, hoy
+from herramientas import crear_herramientas, db, hoy
 
 app = FastAPI(title="ChauchaBot API", description="Agente financiero para trabajadores independientes")
 
@@ -260,3 +261,128 @@ async def chat_archivo(
         raise error_del_agente(error)
     quedan = sumar_mensaje(uid)
     return {"respuesta": respuesta, "quedan": quedan}
+
+
+# ----------------------------------------------------------------------
+# Pantallas Resumen, Cobros y Cotizar (Día 4).
+# Leen los datos directo de la base de datos: no usan al agente ni gastan mensajes.
+# ----------------------------------------------------------------------
+
+def herramientas_de(uid: str) -> dict:
+    """Las mismas herramientas del agente, para usarlas sin pasar por Gemini."""
+    return {h.__name__: h for h in crear_herramientas(uid)}
+
+
+@app.get("/resumen")
+def ver_resumen(authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Ingresos, gastos y ganancia de hoy, la semana y el mes; meta de ahorro y últimos movimientos."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    h = herramientas_de(uid)
+    doc = db.collection("usuarios").document(uid).get()
+    perfil = doc.to_dict() if doc.exists else {}
+    meta = h["ver_meta"]()
+    return {
+        "balances": {periodo: h["ver_balance"](periodo) for periodo in ("hoy", "semana", "mes")},
+        "meta": None if meta.get("ok") is False else meta,
+        "porcentaje_ahorro": perfil.get("porcentaje_ahorro"),
+        "movimientos": h["ver_ultimos_movimientos"](10)["movimientos"],
+    }
+
+
+@app.get("/cobros")
+def ver_cobros(authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Cobros pendientes, ordenados por fecha, con el total que le deben al trabajador."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    return herramientas_de(uid)["ver_cobros_pendientes"]()
+
+
+@app.post("/cobros/{cobro_id}/cobrado")
+def cobro_pagado(cobro_id: str, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Marca un cobro como pagado y registra el ingreso (lo mismo que hace el agente)."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["marcar_cobrado"](cobro_id)
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=400, detail=resultado.get("error", "No se pudo marcar el cobro."))
+    return resultado
+
+
+class NuevaFecha(BaseModel):
+    fecha_cobro: Optional[str] = None  # AAAA-MM-DD, o vacío para dejarlo sin fecha
+
+
+@app.put("/cobros/{cobro_id}/fecha")
+def cambiar_fecha(cobro_id: str, datos: NuevaFecha, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Cambia la fecha de pago de un cobro desde la app, sin gastar mensajes del agente."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["cambiar_fecha_cobro"](cobro_id, datos.fecha_cobro or "")
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=400, detail=resultado.get("error", "No se pudo cambiar la fecha."))
+    return resultado
+
+
+class CobroEditado(BaseModel):
+    cliente: str = Field(min_length=2, max_length=40)
+    concepto: str = Field(min_length=2, max_length=60)
+    monto: float = Field(gt=0, le=100000)
+
+
+@app.put("/cobros/{cobro_id}")
+def editar_cobro(cobro_id: str, datos: CobroEditado, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Corrige el cliente, el concepto o el monto de un cobro desde la app (sin gastar mensajes)."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["corregir_cobro"](cobro_id, datos.cliente, datos.concepto, datos.monto)
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=400, detail=resultado.get("error", "No se pudo corregir el cobro."))
+    return resultado
+
+
+@app.delete("/cobros/{cobro_id}")
+def eliminar_cobro(cobro_id: str, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Borra un cobro pendiente anotado por error (sin gastar mensajes)."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["borrar_cobro"](cobro_id)
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=400, detail=resultado.get("error", "No se pudo borrar el cobro."))
+    return resultado
+
+
+@app.get("/movimientos")
+def ver_movimientos(
+    desde: str,
+    hasta: str,
+    tipo: Optional[str] = None,
+    categoria: Optional[str] = None,
+    authorization: Optional[str] = Header(None),
+    usuario_id: Optional[str] = None,
+):
+    """Ingresos y gastos entre dos fechas (AAAA-MM-DD), con totales y gastos por categoría."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["ver_movimientos_entre"](desde, hasta, tipo, categoria)
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=400, detail=resultado.get("error", "No se pudieron leer los movimientos."))
+    return resultado
+
+
+@app.get("/cotizaciones")
+def ver_cotizaciones(authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Lista de cotizaciones, de la más nueva a la más antigua."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    consulta = (
+        db.collection("usuarios").document(uid).collection("cotizaciones")
+        .order_by("numero", direction=firestore.Query.DESCENDING).limit(50)
+    )
+    campos = ("numero", "cliente", "trabajo", "total", "tipo", "fecha_emision", "valida_hasta")
+    return {"cotizaciones": [{c: d.get(c) for c in campos} for d in (doc.to_dict() for doc in consulta.stream())]}
+
+
+@app.get("/cotizaciones/{numero}")
+def ver_una_cotizacion(numero: int, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Detalle completo de una cotización: materiales, mano de obra y total."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    doc = db.collection("usuarios").document(uid).collection("cotizaciones").document(f"{numero:03d}").get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail=f"No existe la cotización N.º {numero:03d}.")
+    datos = doc.to_dict()
+    datos.pop("creado", None)  # fecha interna, no hace falta en la app
+    return datos
+

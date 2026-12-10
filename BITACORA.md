@@ -181,3 +181,48 @@ Otros cambios:
 - Comando: `npx eas-cli@latest build -p android --profile preview` (se arma en la nube de Expo y al final da un enlace para descargar la APK).
 - Esta APK de prueba usa la IP de la compu, así que solo funciona en el mismo Wi-Fi y con el servidor encendido. La versión para los demás usuarios usará el servidor en línea (Día 6).
 
+---
+
+## Día 4 (9 dic 2026): pantallas Resumen, Cobros y Cotizar
+
+### Qué se construyó
+
+| Parte | Qué hace |
+| --- | --- |
+| Servidor: `GET /resumen` | Ingresos, gastos y ganancia de hoy, la semana y el mes; gastos por categoría; meta de ahorro con fecha estimada; últimos 10 movimientos. |
+| Servidor: `GET /cobros` y `POST /cobros/{id}/cobrado` | Cobros pendientes con su aviso, y marcar uno como pagado (registra el ingreso solo). |
+| Servidor: `GET /cotizaciones` y `GET /cotizaciones/{numero}` | Lista de cotizaciones y el detalle con cada material, la mano de obra y el total. |
+| App: Resumen | Botones Hoy / Semana / Mes, tarjeta de ganancia, barra de avance de la meta, barras de gastos por categoría, una frase que resume el periodo y los últimos movimientos. |
+| App: Cobros | Total que le deben, una tarjeta por cliente con su estado (atrasado, vence hoy, mañana o la fecha) y el botón «Marcar cobrado» con confirmación. |
+| App: Cotizar | Lista de cotizaciones; al tocar una se ve el detalle como en el diseño, y el botón «Corregir en el chat» abre el chat con «En la cotización N.º 001, » ya escrito. |
+| App: chat | Los botones «Sí / No» ahora salen solo cuando el agente pide confirmar algo, no en preguntas abiertas como «¿Te puedo ayudar con algo más?». |
+
+### Decisiones
+
+- Estas pantallas **no usan al agente ni gastan mensajes**: el servidor llama directo a las mismas herramientas que usa Gemini (`ver_balance`, `ver_meta`, `ver_cobros_pendientes`, `marcar_cobrado`…). Así la información es la misma que ve el agente y no se duplica código.
+- Cada pantalla se vuelve a cargar al abrirla y se puede actualizar jalando hacia abajo, así siempre muestra lo último que se hizo en el chat.
+- «Descargar PDF» y «Enviar al cliente» quedan visibles, pero se activan en el Día 5.
+
+### Día 4, segunda parte: detalle de ingresos y gastos, y fecha de los cobros
+
+- **Diseño:** se hicieron 3 opciones (A: pestañas, B: tocar para ver el detalle, C: movimientos por día). El estudiante eligió la **B** y pidió un **filtro de fechas** («desde» y «hasta»). Las 4 pantallas quedaron en el lienzo de diseños.
+- **Resumen:** ahora «Ingresos», «Gastos» y cada categoría se pueden tocar y abren el detalle.
+- **Detalle:** botones Hoy / Semana / Mes, fechas «Desde» y «Hasta» con el calendario del celular y, en gastos, botones por categoría. Gastos sin categoría muestra cuánto fue a cada una (con su porcentaje); una categoría muestra cada gasto por día; ingresos muestra cada trabajo con su fecha.
+- **Cobros:** al tocar la fecha de un cobro se puede cambiar o quitar, sin usar el chat (no gasta mensajes).
+- **Servidor:** rutas nuevas `GET /movimientos?desde=&hasta=&tipo=&categoria=` y `PUT /cobros/{id}/fecha`.
+- **El chat sigue haciendo todo:** las dos cosas nuevas también son herramientas del agente (`ver_movimientos_entre` y `cambiar_fecha_cobro`), así que se puede preguntar «¿cuánto gasté en pasajes del 1 al 15?» o decir «Don José me paga el lunes» y el agente lo hace.
+- **Ajuste:** «semana» y «mes» ahora cuentan días completos (los últimos 7 o 30 días, contando hoy), para que el total del Resumen y el del detalle salgan iguales.
+
+
+### Problema 5 (Día 4): el agente duplicaba cobros y decía que los había corregido
+
+- **Qué pasó:** se anotaron 2 cobros (Sra. Carmen $80 y «Corina» $200, que era «cortina»). Al corregir «Cortina*» y luego «es la misma señora Carmen», el agente respondió «ya cambié», pero en la pantalla Cobros aparecieron **5 cobros por $760** en vez de 2 por $280.
+- **Causa:** el agente no tenía ninguna herramienta para corregir ni borrar un cobro. Como solo podía usar `anotar_cobro`, anotaba uno nuevo cada vez y además decía que lo había corregido.
+- **Solución:**
+  - Herramientas nuevas `corregir_cobro` (cambia cliente, concepto o monto) y `borrar_cobro` (para cobros repetidos o anotados por error).
+  - `anotar_cobro` ya no anota un cobro si hay otro pendiente del mismo cliente por el mismo monto; responde con el cobro que ya existe y le dice al agente que lo corrija. Solo lo anota si el usuario confirma que es otra deuda (`repetido=true`).
+  - Reglas nuevas para el agente: usar `corregir_cobro` y nunca anotar uno nuevo para corregir; y **solo decir que guardó, cambió o borró algo si la herramienta respondió `ok: true`**.
+  - En la app, cada cobro tiene un botón ⋮ para **corregir** o **borrar** sin gastar mensajes (rutas `PUT /cobros/{id}` y `DELETE /cobros/{id}`).
+  - La tarjeta del total ahora dice «5 cobros» en vez de «5 clientes», porque un mismo cliente puede tener varios cobros.
+  - Las pantallas Resumen, Cobros y Cotizar ya no pasan por debajo de la hora y la batería al bajar.
+- **Prueba:** con el mismo caso de las capturas, ahora quedan 2 cobros de la Sra. Carmen por $280.

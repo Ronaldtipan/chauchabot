@@ -19,7 +19,9 @@ import { useAlturaTeclado } from './src/componentes/teclado';
 import Login from './src/pantallas/Login';
 import Configuracion from './src/pantallas/Configuracion';
 import Chat from './src/pantallas/Chat';
-import Proximamente from './src/pantallas/Proximamente';
+import Resumen from './src/pantallas/Resumen';
+import Cobros from './src/pantallas/Cobros';
+import Cotizaciones from './src/pantallas/Cotizaciones';
 import { colores, letras } from './src/tema';
 
 export default function App() {
@@ -36,6 +38,7 @@ export default function App() {
   const [editando, setEditando] = useState(false);
   const [pestana, setPestana] = useState('chat');
   const [error, setError] = useState('');
+  const [borrador, setBorrador] = useState('');
   const teclado = useAlturaTeclado();
 
   const salir = useCallback(async () => {
@@ -45,6 +48,8 @@ export default function App() {
     setPestana('chat');
     setPantalla('login');
   }, []);
+
+  const limpiarBorrador = useCallback(() => setBorrador(''), []);
 
   const cargarPerfil = useCallback(async () => {
     setPantalla('cargando');
@@ -115,9 +120,26 @@ export default function App() {
       <View style={{ flex: 1 }}>
         {/* El chat queda siempre montado para no perder la conversación al cambiar de pestaña */}
         <View style={{ flex: 1, display: pestana === 'chat' ? 'flex' : 'none' }}>
-          <Chat perfil={perfil} alAbrirConfiguracion={() => setEditando(true)} alVencerSesion={salir} />
+          <Chat
+            perfil={perfil}
+            alAbrirConfiguracion={() => setEditando(true)}
+            alVencerSesion={salir}
+            borrador={borrador}
+            alUsarBorrador={limpiarBorrador}
+          />
         </View>
-        {pestana !== 'chat' && <Proximamente pestana={pestana} />}
+        {/* Estas pantallas se cargan de nuevo cada vez que se abren, así muestran lo último que hizo el agente */}
+        {pestana === 'resumen' && <Resumen alVencerSesion={salir} />}
+        {pestana === 'cobros' && <Cobros alVencerSesion={salir} />}
+        {pestana === 'cotizar' && (
+          <Cotizaciones
+            alVencerSesion={salir}
+            alCorregir={(texto) => {
+              setBorrador(texto);
+              setPestana('chat');
+            }}
+          />
+        )}
         {/* Mientras el teclado está abierto se esconden las pestañas para dejarle espacio al chat */}
         {teclado === 0 && !editando && <BarraInferior activa={pestana} alCambiar={setPestana} />}
         {editando && (
