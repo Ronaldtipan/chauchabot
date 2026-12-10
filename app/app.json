@@ -50,7 +50,9 @@
             "usesCleartextTraffic": true
           }
         }
-      ]
+      ],
+      "expo-sharing",
+      "expo-asset"
     ],
     "extra": {
       "eas": {

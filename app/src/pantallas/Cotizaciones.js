@@ -6,13 +6,13 @@ import { obtenerCotizacion, obtenerCotizaciones } from '../api';
 import Pantalla, { Tarjeta } from '../componentes/Pantalla';
 import { Boton } from '../componentes/ui';
 import { dinero, fechaCorta, numero } from '../formato';
+import { compartirPDF, guardarPDF, htmlCotizacion, n3 } from '../pdf';
 import { colores, letras } from '../tema';
-
-const n3 = (n) => String(n).padStart(3, '0');
 
 function Detalle({ resumen, alVolver, alCorregir, alVencerSesion }) {
   const [datos, setDatos] = useState(null);
   const [error, setError] = useState('');
+  const [ocupado, setOcupado] = useState('');
 
   useEffect(() => {
     obtenerCotizacion(resumen.numero)
@@ -23,8 +23,25 @@ function Detalle({ resumen, alVolver, alCorregir, alVencerSesion }) {
       });
   }, [resumen.numero, alVencerSesion]);
 
-  const pronto = () =>
-    Alert.alert('Muy pronto', 'En la próxima versión podrás descargar la cotización en PDF y enviarla por WhatsApp.');
+  // El PDF se arma en el celular con los datos de la cotización (no gasta mensajes del agente)
+  async function hacerPDF(tipo) {
+    if (!datos) return;
+    setOcupado(tipo);
+    try {
+      const html = htmlCotizacion(datos);
+      if (tipo === 'enviar') {
+        await compartirPDF(html, `Cotizacion ${n3(datos.numero)} ${datos.cliente}`, {
+          titulo: `Cotización para ${datos.cliente}`,
+        });
+      } else {
+        await guardarPDF(html);
+      }
+    } catch (e) {
+      Alert.alert('No se pudo crear el PDF', e.message);
+    } finally {
+      setOcupado('');
+    }
+  }
 
   return (
     <View>
@@ -81,9 +98,26 @@ function Detalle({ resumen, alVolver, alCorregir, alVencerSesion }) {
       </Tarjeta>
 
       <View style={estilos.botones}>
-        <Boton titulo="Enviar al cliente" tipo="secundario" onPress={pronto} estilo={{ flex: 1, marginRight: 10 }} />
-        <Boton titulo="Descargar PDF" onPress={pronto} estilo={{ flex: 1 }} />
+        <Boton
+          titulo="Enviar al cliente"
+          tipo="secundario"
+          onPress={() => hacerPDF('enviar')}
+          cargando={ocupado === 'enviar'}
+          deshabilitado={!datos || !!ocupado}
+          estilo={{ flex: 1, marginRight: 10 }}
+        />
+        <Boton
+          titulo="Descargar PDF"
+          onPress={() => hacerPDF('guardar')}
+          cargando={ocupado === 'guardar'}
+          deshabilitado={!datos || !!ocupado}
+          estilo={{ flex: 1 }}
+        />
       </View>
+      <Text style={estilos.ayudaPDF}>
+        «Enviar al cliente» abre WhatsApp u otra app con el PDF. «Descargar PDF» abre la ventana de impresión: elige «Guardar como
+        PDF».
+      </Text>
 
       <View style={estilos.consejo}>
         <Text style={estilos.textoConsejo}>
@@ -188,7 +222,8 @@ const estilos = StyleSheet.create({
   granTotal: { fontFamily: letras.titulo, fontSize: 24, color: colores.verde },
   totalLista: { fontFamily: letras.titulo, fontSize: 20, color: colores.verde, marginBottom: 4 },
   validez: { fontFamily: letras.normal, fontSize: 12.5, color: colores.gris, marginTop: 8 },
-  botones: { flexDirection: 'row', marginBottom: 14 },
+  botones: { flexDirection: 'row', marginBottom: 8 },
+  ayudaPDF: { fontFamily: letras.normal, fontSize: 12.5, color: colores.gris, lineHeight: 18, marginBottom: 14 },
   consejo: { backgroundColor: colores.ambar, borderRadius: 14, padding: 14 },
   textoConsejo: { fontFamily: letras.media, fontSize: 14, color: colores.ambarTexto, lineHeight: 20 },
   botonChat: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', marginTop: 10, backgroundColor: colores.blanco, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8 },

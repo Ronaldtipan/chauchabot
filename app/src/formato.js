@@ -73,6 +73,24 @@ export function rangoTexto(desde, hasta) {
   return `del ${inicio} al ${b.getDate()} de ${MESES_CORTOS[b.getMonth()]}${mismoAno ? '' : ` de ${b.getFullYear()}`}`;
 }
 
+// "2026-12-09" -> "9 de diciembre de 2026"
+export const fechaLarga = (iso) => {
+  if (!iso) return '';
+  const f = aFecha(iso);
+  return `${f.getDate()} de ${MESES[f.getMonth()]} de ${f.getFullYear()}`;
+};
+
+// Lo que se escribe en un campo de dinero: solo números, con coma y hasta 2 decimales ("40,5")
+export function montoConDecimales(texto, maxEnteros = 6) {
+  const limpio = texto.replace(/[^0-9.,]/g, '').replace(',', '.');
+  const [entero = '', ...resto] = limpio.split('.');
+  const decimales = resto.join('').slice(0, 2);
+  return (entero.slice(0, maxEnteros) + (limpio.includes('.') ? `.${decimales}` : '')).replace('.', ',');
+}
+
+// "40,5" -> 40.5
+export const aNumero = (texto) => Number(String(texto ?? '').replace(',', '.')) || 0;
+
 // "2026-12-09" -> "9 dic. 2026"
 export const fechaConAno = (iso) => (iso ? `${aFecha(iso).getDate()} ${MESES_CORTOS[aFecha(iso).getMonth()]} ${aFecha(iso).getFullYear()}` : '');
 

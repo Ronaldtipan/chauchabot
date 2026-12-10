@@ -6,7 +6,8 @@ trabaja sobre la base de datos Firebase Firestore.
 Estructura en Firestore:
 usuarios/{usuario_id}                  -> perfil (nombre, oficio, meta, ahorrado...)
 usuarios/{usuario_id}/movimientos      -> ingresos y gastos
-usuarios/{usuario_id}/cobros           -> dinero que le deben al trabajador
+usuarios/{usuario_id}/cobros           -> dinero que le deben al trabajador (con lo abonado)
+usuarios/{usuario_id}/cobros/{id}/abonos -> pagos por partes de un cobro (cada uno con su recibo)
 usuarios/{usuario_id}/ahorros          -> dinero apartado para la meta
 usuarios/{usuario_id}/cotizaciones     -> cotizaciones (documento = número, ej. "001")
 """
@@ -30,6 +31,7 @@ db = firestore.client()
 
 ZONA_ECUADOR = timezone(timedelta(hours=-5))
 CATEGORIAS_GASTO = ["materiales", "transporte", "comida", "herramientas", "servicios", "otros"]
+FORMAS_PAGO = ["efectivo", "transferencia", "otro"]
 DIAS_VALIDEZ_COTIZACION = 15
 
 
@@ -52,6 +54,54 @@ class ItemCotizacion(BaseModel):
     cantidad: float = Field(description="Cantidad, por ejemplo 80. Para un trabajo cobrado directo usa 1.")
     unidad: str = Field(description="Unidad: sacos, u, m³, galones, rollo, metros, global, etc.")
     precio: float = Field(description="Precio unitario en dólares.")
+
+
+def abonos_ordenados(cobro_ref) -> list:
+    """Abonos de un cobro, del más antiguo al más nuevo."""
+    lista = []
+    for doc in cobro_ref.collection("abonos").stream():
+        a = doc.to_dict()
+        a["id"] = doc.id
+        lista.append(a)
+    lista.sort(key=lambda a: (a.get("fecha", ""), a.get("numero", 0)))
+    return lista
+
+
+def datos_trabajador(usuario_id: str) -> dict:
+    """Nombre, oficio y teléfono del trabajador, para el encabezado de recibos y cotizaciones."""
+    doc = db.collection("usuarios").document(usuario_id).get()
+    p = doc.to_dict() if doc.exists else {}
+    return {"nombre": p.get("nombre", ""), "oficio": p.get("oficio", ""), "telefono": p.get("telefono", "")}
+
+
+def datos_recibo(usuario_id: str, cobro_id: str, abono_id: str) -> Optional[dict]:
+    """Todo lo que lleva el recibo de un abono. Lo abonado y el saldo se calculan hasta ese abono."""
+    ref = db.collection("usuarios").document(usuario_id).collection("cobros").document(cobro_id)
+    doc = ref.get()
+    if not doc.exists:
+        return None
+    c = doc.to_dict()
+    lista = abonos_ordenados(ref)
+    posicion = next((i for i, a in enumerate(lista) if a["id"] == abono_id), None)
+    if posicion is None:
+        return None
+    a = lista[posicion]
+    abonado_hasta = redondear(sum(x["monto"] for x in lista[: posicion + 1]))
+    return {
+        "trabajador": datos_trabajador(usuario_id),
+        "numero": a.get("numero", 0),
+        "fecha": a["fecha"],
+        "cliente": c["cliente"],
+        "concepto": c["concepto"],
+        "forma_pago": a.get("forma_pago", "efectivo"),
+        "nota": a.get("nota", ""),
+        "monto": a["monto"],
+        "total": c["monto"],
+        "abonado_hasta": abonado_hasta,
+        "saldo": redondear(c["monto"] - abonado_hasta),
+        "cobro_id": cobro_id,
+        "abono_id": abono_id,
+    }
 
 
 def crear_herramientas(usuario_id: str) -> list:
@@ -328,9 +378,13 @@ def crear_herramientas(usuario_id: str) -> list:
                     aviso = f"atrasado {-dias} días"
                 else:
                     aviso = f"faltan {dias} días"
-            total += c["monto"]
+            abonado = redondear(c.get("abonado", 0))
+            saldo = redondear(c["monto"] - abonado)
+            total += saldo
             lista.append({"id": doc.id, "cliente": c["cliente"], "concepto": c["concepto"],
-                          "monto": c["monto"], "fecha_cobro": c.get("fecha_cobro", ""), "aviso": aviso})
+                          "monto": c["monto"], "abonado": abonado, "saldo": saldo,
+                          "abonos": c.get("num_abonos", 0),
+                          "fecha_cobro": c.get("fecha_cobro", ""), "aviso": aviso})
         lista.sort(key=lambda x: x["fecha_cobro"] or "9999-12-31")
         return {"total_pendiente": redondear(total), "cobros": lista}
 
@@ -383,6 +437,9 @@ def crear_herramientas(usuario_id: str) -> list:
         if monto is not None:
             if float(monto) <= 0:
                 return {"ok": False, "error": "El monto debe ser mayor que cero."}
+            abonado = antes.get("abonado", 0)
+            if redondear(monto) < redondear(abonado):
+                return {"ok": False, "error": f"El cliente ya abonó ${redondear(abonado):.2f}; el total no puede ser menor."}
             cambios["monto"] = redondear(monto)
         if not cambios:
             return {"ok": False, "error": "No me dijiste qué cambiar."}
@@ -404,11 +461,14 @@ def crear_herramientas(usuario_id: str) -> list:
         c = doc.to_dict()
         if c["estado"] != "pendiente":
             return {"ok": False, "error": "Ese cobro ya está pagado; no se puede borrar."}
+        if c.get("num_abonos", 0) > 0:
+            return {"ok": False, "error": "Ese cobro ya tiene abonos. Borra primero los abonos si fueron un error."}
         ref.delete()
         return {"ok": True, "borrado": {k: c[k] for k in ("cliente", "concepto", "monto")}}
 
     def marcar_cobrado(cobro_id: str) -> dict:
-        """Marca un cobro como pagado y registra automáticamente el ingreso.
+        """El cliente pagó todo lo que faltaba. Registra ese pago como el último abono (con su recibo),
+        suma el ingreso y deja el cobro como pagado.
 
         Args:
             cobro_id: id del cobro (sale de ver_cobros_pendientes).
@@ -420,9 +480,216 @@ def crear_herramientas(usuario_id: str) -> list:
         c = doc.to_dict()
         if c["estado"] == "cobrado":
             return {"ok": False, "error": "Ese cobro ya estaba marcado como pagado."}
-        ref.update({"estado": "cobrado", "fecha_pago": ahora()})
-        ingreso = registrar_movimiento("ingreso", c["monto"], f"Cobro a {c['cliente']}: {c['concepto']}", "trabajo")
-        return {"ok": True, "cliente": c["cliente"], "monto": c["monto"], "ingreso_registrado": ingreso["ok"]}
+        saldo = redondear(c["monto"] - c.get("abonado", 0))
+        if saldo <= 0:
+            ref.update({"estado": "cobrado", "fecha_pago": ahora()})
+            return {"ok": True, "cliente": c["cliente"], "monto": 0, "ingreso_registrado": False}
+        abono = registrar_abono(cobro_id, saldo)
+        if not abono["ok"]:
+            return abono
+        return {"ok": True, "cliente": c["cliente"], "monto": saldo, "ingreso_registrado": True,
+                "cobro_id": cobro_id, "abono_id": abono["abono_id"], "numero_recibo": abono["numero_recibo"]}
+
+    # ------------------------------------------------------------------
+    # Abonos: pagos por partes de un cobro
+    # ------------------------------------------------------------------
+
+    def leer_fecha_abono(fecha: Optional[str]):
+        """Devuelve (fecha_iso, error). Sin fecha = hoy. No se aceptan fechas futuras."""
+        if not fecha:
+            return hoy().isoformat(), None
+        try:
+            dia = date.fromisoformat(fecha)
+        except ValueError:
+            return None, "La fecha debe tener el formato AAAA-MM-DD."
+        if dia > hoy():
+            return None, "El abono no puede tener una fecha futura."
+        return dia.isoformat(), None
+
+    def fecha_de_movimiento(fecha_iso: str) -> datetime:
+        if fecha_iso == hoy().isoformat():
+            return ahora()
+        dia = date.fromisoformat(fecha_iso)
+        return datetime(dia.year, dia.month, dia.day, 12, 0, tzinfo=ZONA_ECUADOR)
+
+    def forma_de_pago(forma: Optional[str]) -> str:
+        forma = (forma or "efectivo").lower().strip()
+        return forma if forma in FORMAS_PAGO else "otro"
+
+    def guardar_saldo(ref, c: dict, abonado: float, num_abonos: int) -> tuple:
+        """Guarda lo abonado y deja el cobro como pagado (o pendiente otra vez) según el saldo."""
+        abonado = redondear(max(abonado, 0))
+        pagado = abonado >= redondear(c["monto"]) - 0.005
+        cambios = {"abonado": abonado, "num_abonos": max(num_abonos, 0)}
+        if pagado and c["estado"] != "cobrado":
+            cambios.update({"estado": "cobrado", "fecha_pago": ahora()})
+        elif not pagado and c["estado"] == "cobrado":
+            cambios.update({"estado": "pendiente", "fecha_pago": None})
+        ref.update(cambios)
+        return abonado, pagado
+
+    def registrar_abono(cobro_id: str, monto: float, fecha: str = "", forma_pago: str = "efectivo", nota: str = "") -> dict:
+        """Registra un abono: una parte del dinero que un cliente le debe al trabajador.
+        También registra el ingreso y genera el número de recibo. Si con este abono se completa
+        el total, el cobro queda pagado.
+
+        Args:
+            cobro_id: id del cobro (sale de ver_cobros_pendientes).
+            monto: valor del abono en dólares; no puede pasar del saldo pendiente.
+            fecha: día del abono en formato AAAA-MM-DD, o vacío si fue hoy.
+            forma_pago: "efectivo", "transferencia" u "otro".
+            nota: nota corta opcional, por ejemplo "segundo abono".
+        """
+        ref = cobros.document(cobro_id)
+        doc = ref.get()
+        if not doc.exists:
+            return {"ok": False, "error": "No encontré ese cobro."}
+        c = doc.to_dict()
+        if c["estado"] != "pendiente":
+            return {"ok": False, "error": "Ese cobro ya está pagado."}
+        if monto is None or float(monto) <= 0:
+            return {"ok": False, "error": "El abono debe ser mayor que cero."}
+        monto = redondear(monto)
+        abonado_antes = redondear(c.get("abonado", 0))
+        saldo = redondear(c["monto"] - abonado_antes)
+        if monto > saldo + 0.005:
+            return {"ok": False, "error": f"El abono (${monto:.2f}) es mayor que lo que falta (${saldo:.2f})."}
+        fecha_iso, error = leer_fecha_abono(fecha)
+        if error:
+            return {"ok": False, "error": error}
+
+        # Número de recibo: uno por trabajador, seguido (001, 002...)
+        numero = int(leer_perfil().get("ultimo_recibo", 0)) + 1
+        usuario.set({"ultimo_recibo": numero}, merge=True)
+
+        pago_completo = abonado_antes == 0 and monto >= saldo - 0.005
+        concepto_ingreso = (f"Cobro a {c['cliente']}: {c['concepto']}" if pago_completo
+                            else f"Abono de {c['cliente']}: {c['concepto']}")
+        _, mov = movimientos.add({
+            "tipo": "ingreso",
+            "monto": monto,
+            "concepto": concepto_ingreso,
+            "categoria": "trabajo",
+            "fecha": fecha_de_movimiento(fecha_iso),
+        })
+        _, abono = ref.collection("abonos").add({
+            "monto": monto,
+            "fecha": fecha_iso,
+            "forma_pago": forma_de_pago(forma_pago),
+            "nota": (nota or "").strip()[:60],
+            "numero": numero,
+            "movimiento_id": mov.id,
+            "creado": ahora(),
+        })
+        abonado, pagado = guardar_saldo(ref, c, abonado_antes + monto, c.get("num_abonos", 0) + 1)
+        return {
+            "ok": True, "cobro_id": cobro_id, "abono_id": abono.id, "numero_recibo": numero,
+            "cliente": c["cliente"], "concepto": c["concepto"], "abono": monto, "fecha": fecha_iso,
+            "total": c["monto"], "abonado": abonado, "saldo": redondear(c["monto"] - abonado),
+            "pagado_completo": pagado, "ingreso_registrado": True,
+        }
+
+    def ver_abonos(cobro_id: str) -> dict:
+        """Muestra los abonos de un cobro (fecha, monto, forma de pago), lo abonado y lo que falta.
+
+        Args:
+            cobro_id: id del cobro (sale de ver_cobros_pendientes).
+        """
+        doc = cobros.document(cobro_id).get()
+        if not doc.exists:
+            return {"ok": False, "error": "No encontré ese cobro."}
+        c = doc.to_dict()
+        abonado = redondear(c.get("abonado", 0))
+        lista = [{k: a.get(k) for k in ("id", "numero", "monto", "fecha", "forma_pago", "nota")}
+                 for a in abonos_ordenados(cobros.document(cobro_id))]
+        return {
+            "ok": True,
+            "cobro": {"id": cobro_id, "cliente": c["cliente"], "concepto": c["concepto"], "total": c["monto"],
+                      "abonado": abonado, "saldo": redondear(c["monto"] - abonado), "estado": c["estado"],
+                      "fecha_cobro": c.get("fecha_cobro", "")},
+            "abonos": lista,
+        }
+
+    def corregir_abono(cobro_id: str, abono_id: str, monto: Optional[float] = None, fecha: Optional[str] = None,
+                       forma_pago: Optional[str] = None, nota: Optional[str] = None) -> dict:
+        """Corrige un abono mal registrado (monto, fecha, forma de pago o nota). También corrige el ingreso.
+
+        Args:
+            cobro_id: id del cobro.
+            abono_id: id del abono (sale de ver_abonos).
+            monto: nuevo valor en dólares, o vacío para no cambiarlo.
+            fecha: nueva fecha AAAA-MM-DD, o vacío para no cambiarla.
+            forma_pago: "efectivo", "transferencia" u "otro", o vacío para no cambiarla.
+            nota: nueva nota, o vacío para no cambiarla.
+        """
+        ref = cobros.document(cobro_id)
+        doc = ref.get()
+        if not doc.exists:
+            return {"ok": False, "error": "No encontré ese cobro."}
+        c = doc.to_dict()
+        aref = ref.collection("abonos").document(abono_id)
+        adoc = aref.get()
+        if not adoc.exists:
+            return {"ok": False, "error": "No encontré ese abono."}
+        a = adoc.to_dict()
+        cambios = {}
+        abonado = redondear(c.get("abonado", 0))
+        if monto is not None:
+            if float(monto) <= 0:
+                return {"ok": False, "error": "El abono debe ser mayor que cero."}
+            abonado = redondear(abonado - a["monto"] + float(monto))
+            if abonado > redondear(c["monto"]) + 0.005:
+                return {"ok": False, "error": f"Con ese valor, los abonos pasarían del total (${c['monto']:.2f})."}
+            cambios["monto"] = redondear(monto)
+        if fecha:
+            fecha_iso, error = leer_fecha_abono(fecha)
+            if error:
+                return {"ok": False, "error": error}
+            cambios["fecha"] = fecha_iso
+        if forma_pago:
+            cambios["forma_pago"] = forma_de_pago(forma_pago)
+        if nota and nota.strip():
+            cambios["nota"] = nota.strip()[:60]
+        if not cambios:
+            return {"ok": False, "error": "No me dijiste qué cambiar."}
+        aref.update(cambios)
+        # El ingreso que se registró con el abono también se corrige
+        mov_cambios = {}
+        if "monto" in cambios:
+            mov_cambios["monto"] = cambios["monto"]
+        if "fecha" in cambios:
+            mov_cambios["fecha"] = fecha_de_movimiento(cambios["fecha"])
+        mov_ref = movimientos.document(a.get("movimiento_id") or "-")
+        if mov_cambios and mov_ref.get().exists:
+            mov_ref.update(mov_cambios)
+        abonado, pagado = guardar_saldo(ref, c, abonado, c.get("num_abonos", 0))
+        return {"ok": True, "cliente": c["cliente"], "abono": {**{k: a.get(k) for k in ("monto", "fecha", "forma_pago", "nota")}, **cambios},
+                "abonado": abonado, "saldo": redondear(c["monto"] - abonado), "pagado_completo": pagado}
+
+    def borrar_abono(cobro_id: str, abono_id: str) -> dict:
+        """Borra un abono registrado por error y quita su ingreso. Si el cobro estaba pagado, vuelve a pendiente.
+
+        Args:
+            cobro_id: id del cobro.
+            abono_id: id del abono (sale de ver_abonos).
+        """
+        ref = cobros.document(cobro_id)
+        doc = ref.get()
+        if not doc.exists:
+            return {"ok": False, "error": "No encontré ese cobro."}
+        c = doc.to_dict()
+        aref = ref.collection("abonos").document(abono_id)
+        adoc = aref.get()
+        if not adoc.exists:
+            return {"ok": False, "error": "No encontré ese abono."}
+        a = adoc.to_dict()
+        aref.delete()
+        mov_ref = movimientos.document(a.get("movimiento_id") or "-")
+        if mov_ref.get().exists:
+            mov_ref.delete()
+        abonado, _ = guardar_saldo(ref, c, c.get("abonado", 0) - a["monto"], c.get("num_abonos", 1) - 1)
+        return {"ok": True, "cliente": c["cliente"], "borrado": {"monto": a["monto"], "fecha": a["fecha"]},
+                "abonado": abonado, "saldo": redondear(c["monto"] - abonado)}
 
     # ------------------------------------------------------------------
     # Perfil y meta de ahorro
@@ -685,6 +952,7 @@ def crear_herramientas(usuario_id: str) -> list:
     return [
         registrar_movimiento, ver_balance, ver_ultimos_movimientos, ver_movimientos_entre, corregir_movimiento, borrar_movimiento,
         anotar_cobro, ver_cobros_pendientes, corregir_cobro, borrar_cobro, cambiar_fecha_cobro, marcar_cobrado,
+        registrar_abono, ver_abonos, corregir_abono, borrar_abono,
         configurar_perfil, ver_perfil, apartar_ahorro, ver_meta,
         crear_cotizacion, listar_cotizaciones, ver_cotizacion, agregar_item, cambiar_item, quitar_item, poner_mano_obra,
     ]

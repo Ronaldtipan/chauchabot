@@ -93,6 +93,15 @@ export const cambiarFechaCobro = (id, fecha) =>
 export const editarCobro = (id, { cliente, concepto, monto }) =>
   pedir(`/cobros/${encodeURIComponent(id)}`, { metodo: 'PUT', cuerpo: { cliente, concepto, monto } });
 export const borrarCobro = (id) => pedir(`/cobros/${encodeURIComponent(id)}`, { metodo: 'DELETE' });
+
+// Abonos: pagos por partes de un cobro
+const rutaAbonos = (cobroId) => `/cobros/${encodeURIComponent(cobroId)}/abonos`;
+export const registrarAbono = (cobroId, { monto, fecha, forma_pago, nota }) =>
+  pedir(rutaAbonos(cobroId), { metodo: 'POST', cuerpo: { monto, fecha, forma_pago, nota } });
+export const obtenerAbonos = (cobroId) => pedir(rutaAbonos(cobroId));
+export const borrarAbono = (cobroId, abonoId) =>
+  pedir(`${rutaAbonos(cobroId)}/${encodeURIComponent(abonoId)}`, { metodo: 'DELETE' });
+export const obtenerRecibo = (cobroId, abonoId) => pedir(`${rutaAbonos(cobroId)}/${encodeURIComponent(abonoId)}/recibo`);
 // Ingresos y gastos entre dos fechas (AAAA-MM-DD); tipo y categoría son opcionales
 export function obtenerMovimientos({ desde, hasta, tipo, categoria }) {
   const partes = { desde, hasta, tipo, categoria };

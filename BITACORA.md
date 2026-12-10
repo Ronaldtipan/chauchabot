@@ -226,3 +226,59 @@ Otros cambios:
   - La tarjeta del total ahora dice «5 cobros» en vez de «5 clientes», porque un mismo cliente puede tener varios cobros.
   - Las pantallas Resumen, Cobros y Cotizar ya no pasan por debajo de la hora y la batería al bajar.
 - **Prueba:** con el mismo caso de las capturas, ahora quedan 2 cobros de la Sra. Carmen por $280.
+
+## Día 5 (9 dic 2026): abonos con recibo, PDF de cotizaciones y recordatorios de cobro
+
+### Diseño
+
+- El estudiante pidió poder registrar **abonos** (pagos por partes) y tener **comprobantes**. Se hicieron mockups en el lienzo de diseños (fila «Abonos»): Cobros con saldo, Registrar abono, Historial, Abono desde el chat y Recibo para el cliente.
+- Primero se propuso guardar también la **foto** del comprobante del cliente, pero el estudiante decidió quitarla. Quedó solo el **recibo en PDF** que el trabajador le manda al cliente, con una nota opcional. (Además, guardar fotos en Firebase Storage exige el plan de pago Blaze.)
+
+### Qué se construyó
+
+| Parte | Qué hace |
+| --- | --- |
+| Servidor: abonos | Cada cobro guarda `abonado` y sus abonos en `cobros/{id}/abonos` (monto, fecha, forma de pago, nota, número de recibo). Cada abono registra su ingreso; si se completa el total, el cobro queda pagado. |
+| Agente: 4 herramientas nuevas | `registrar_abono`, `ver_abonos`, `corregir_abono` y `borrar_abono` (27 herramientas en total). «Don José me abonó 40» registra el abono y responde cuánto falta. |
+| «Pagó todo» | `marcar_cobrado` ahora registra lo que faltaba como el **último abono**, así también tiene recibo. |
+| Servidor: rutas | `POST/GET /cobros/{id}/abonos`, `DELETE /cobros/{id}/abonos/{abono}` y `GET …/recibo`. `/chat` devuelve `recibos` para mostrar el botón «Ver recibo». |
+| App: Cobros | Cada cobro muestra lo que falta, una barra de avance y «Ver N abonos». Botones «Registrar abono» y «Pagó todo». |
+| App: Registrar abono | Monto con botones rápidos y «Todo», fecha, efectivo o transferencia, y nota. No deja pasar del saldo. |
+| App: Historial | Saldo, lista de abonos con su botón «Recibo», estado de cuenta en PDF y borrar un abono (manteniéndolo presionado). |
+| App: Recibo | Vista previa del recibo y botones «Compartir por WhatsApp» y «Guardar PDF». Se abre desde el historial o desde el chat. |
+| App: Cotizar | «Enviar al cliente» y «Descargar PDF» ya funcionan. |
+| App: recordatorios | Un aviso en el celular a las 8:00 del día en que un cliente debe pagar. Al tocarlo se abre Cobros. |
+
+### Decisiones
+
+- **Los PDF se arman en el celular** (expo-print) con los datos que da el servidor: no gastan mensajes del agente ni necesitan guardar archivos en la nube.
+- **El número de recibo es uno solo por trabajador** (001, 002…), aunque los abonos sean de clientes distintos, como en un talonario.
+- **Lo abonado en cada recibo se cuenta hasta ese abono**: el recibo de un abono viejo muestra el saldo que había ese día, no el de hoy.
+- **El agente no envía el WhatsApp**: la app abre el menú «Compartir» y el trabajador elige al cliente. Una app normal no puede enviar mensajes de WhatsApp sin que el usuario lo confirme.
+- **Los recordatorios son notificaciones locales**: las programa el propio celular, sin servidor. Funcionan en Expo Go; las notificaciones push desde un servidor ya no funcionan en Expo Go desde el SDK 53.
+- **El botón «atrás»** ahora cierra primero lo que esté encima (recibo, abono, historial). Para eso, cada pantalla que se abre encima registra su botón «atrás» una sola vez.
+- **Un cobro con abonos no se puede borrar ni bajar de lo ya abonado**: primero se borran los abonos que fueron un error.
+
+### Pruebas
+
+- **Servidor sin internet, con Firestore falsa:**
+  - Don José, $200, con abonos de $50 (hace 5 días), $30 y $40: los recibos 1, 2 y 3 muestran $50, $80 y $120 abonados, y el cobro queda en $80.
+  - Se bloquean un abono de $81 (pasa del saldo), una fecha futura y una forma de pago inválida.
+  - «Pagó todo» registra $75 como recibo 4 y el cobro sale de la lista.
+  - Borrar un abono devuelve el cobro a pendiente y quita su ingreso. Al final, la suma de los ingresos ($170) es igual a lo abonado.
+  - Las pruebas de los días 4 y del problema 5 siguen pasando.
+- **App:** ESLint sin errores y `expo export` correcto. Los 4 PDF se revisaron como imagen.
+
+### Día 5, segunda parte: PDF con más estilo
+
+- Los tres PDF (recibo de abono, estado de cuenta y cotización) tienen un diseño nuevo, con los colores de la app:
+  - una banda oscura arriba con la inicial, el nombre, el oficio y el teléfono del trabajador, y el tipo y número del documento;
+  - el monto grande y **en letras** («Son: dieciocho dólares con 00/100»), como en los recibos formales;
+  - una barra de avance del pago con el total, lo abonado y el saldo;
+  - el sello «PAGADO» cuando el saldo llega a $0;
+  - líneas de firma para el trabajador y el cliente.
+- La cotización tiene la tabla con encabezado oscuro y filas alternadas, el total en un recuadro verde y las condiciones (tipo, moneda y validez).
+- **Los PDF llevan las mismas letras de la app** (DM Sans y Space Grotesk): se leen del celular con `expo-asset` y se meten dentro del PDF. Si no se pueden leer, el PDF sale con las letras del celular.
+- La vista previa del recibo en la app tiene el mismo diseño que el PDF.
+- `letras.js` convierte el monto a palabras (un dólar, veintiún, ciento un, mil…). Se probó con 34 montos.
+- Se revisó que cada PDF ocupe una sola hoja: el recibo en A5 y el estado de cuenta y la cotización en A4.

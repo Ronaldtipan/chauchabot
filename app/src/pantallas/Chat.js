@@ -41,7 +41,29 @@ let siguienteId = 1;
 const nuevoId = () => String(siguienteId++);
 const minutos = (seg) => `${Math.floor(seg / 60)}:${String(Math.floor(seg % 60)).padStart(2, '0')}`;
 
-function Burbuja({ item }) {
+// Botones «Ver recibo» de los abonos que el agente registró en esa respuesta
+function BotonesRecibo({ recibos, alVerRecibo }) {
+  if (!recibos?.length) return null;
+  return (
+    <View style={estilos.recibos}>
+      {recibos.map((r) => (
+        <Pressable
+          key={r.abono_id}
+          onPress={() => alVerRecibo({ cobroId: r.cobro_id, abonoId: r.abono_id })}
+          style={({ pressed }) => [estilos.botonRecibo, pressed && { opacity: 0.7 }]}
+          accessibilityLabel={`Ver el recibo de ${r.cliente}`}
+        >
+          <Ionicons name="document-text-outline" size={16} color={colores.blanco} />
+          <Text style={estilos.textoBotonRecibo}>
+            Ver recibo{recibos.length > 1 ? ` de ${r.cliente}` : ''}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function Burbuja({ item, alVerRecibo }) {
   if (item.de === 'aviso') {
     return (
       <View style={estilos.aviso}>
@@ -64,11 +86,12 @@ function Burbuja({ item }) {
       {item.texto ? (
         mio ? <Text style={estilos.textoMio}>{item.texto}</Text> : <TextoAgente texto={item.texto} />
       ) : null}
+      {!mio ? <BotonesRecibo recibos={item.recibos} alVerRecibo={alVerRecibo} /> : null}
     </View>
   );
 }
 
-export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion, borrador, alUsarBorrador }) {
+export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion, borrador, alUsarBorrador, alVerRecibo, alResponder }) {
   const margen = useSafeAreaInsets();
   const teclado = useEspacioTeclado();
   const [mensajes, setMensajes] = useState([
@@ -108,8 +131,9 @@ export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion, bor
     setEsperando(true);
     try {
       const r = await pedido();
-      agregar({ de: 'agente', texto: r.respuesta });
+      agregar({ de: 'agente', texto: r.respuesta, recibos: r.recibos || [] });
       if (typeof r.quedan === 'number') setQuedan(r.quedan);
+      alResponder?.(); // por ejemplo, para actualizar los recordatorios de cobro
     } catch (e) {
       if (e.estado === 401 || e.message === 'SIN_SESION') return alVencerSesion();
       if (e.estado === 429) setQuedan(0);
@@ -207,7 +231,7 @@ export default function Chat({ perfil, alAbrirConfiguracion, alVencerSesion, bor
         inverted
         data={[...mensajes].reverse()}
         keyExtractor={(m) => m.id}
-        renderItem={({ item }) => <Burbuja item={item} />}
+        renderItem={({ item }) => <Burbuja item={item} alVerRecibo={alVerRecibo} />}
         contentContainerStyle={{ padding: 16 }}
         ListHeaderComponent={
           esperando ? (
@@ -287,6 +311,9 @@ const estilos = StyleSheet.create({
   burbuja: { maxWidth: '84%', borderRadius: 18, paddingVertical: 10, paddingHorizontal: 14, marginBottom: 10 },
   burbujaMia: { alignSelf: 'flex-end', backgroundColor: colores.verde, borderBottomRightRadius: 4 },
   burbujaAgente: { alignSelf: 'flex-start', backgroundColor: colores.blanco, borderBottomLeftRadius: 4 },
+  recibos: { marginTop: 10, gap: 8 },
+  botonRecibo: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', height: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: colores.oscuro },
+  textoBotonRecibo: { fontFamily: letras.negrita, fontSize: 14, color: colores.blanco, marginLeft: 8 },
   textoMio: { fontFamily: letras.normal, fontSize: 15.5, lineHeight: 22, color: colores.blanco },
   textoEspera: { fontFamily: letras.normal, fontSize: 14, color: colores.gris },
   foto: { width: 200, height: 200, borderRadius: 12, marginBottom: 6 },

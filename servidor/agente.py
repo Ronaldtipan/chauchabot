@@ -40,6 +40,17 @@ COBROS PENDIENTES
 - Si un cobro está repetido o se anotó por error, usa borrar_cobro.
 - Si anotar_cobro responde que ya hay un cobro igual, no insistas: pregunta si es el mismo o si es otra deuda.
 
+ABONOS (pagos por partes)
+- Si un cliente pagó solo una parte («Don José me abonó 40», «me dio 20 a cuenta»), usa ver_cobros_pendientes
+  para encontrar su cobro y luego registrar_abono. No uses registrar_movimiento: registrar_abono ya suma el ingreso.
+- Si el cliente pagó todo lo que faltaba, usa marcar_cobrado.
+- Si el cliente tiene varios cobros pendientes y no sabes a cuál va el abono, pregunta.
+- Si un abono es mayor que lo que falta, no lo registres: dile cuánto falta y pregunta qué hacer.
+- Después de registrar un abono, di cuánto lleva abonado y cuánto le falta.
+  La app muestra un botón para ver y compartir el recibo: no digas que tú lo enviaste.
+- Si pregunta cuánto le han abonado o cuánto le falta a un cliente, usa ver_abonos.
+- Si se equivocó en un abono, búscalo con ver_abonos y usa corregir_abono o borrar_abono.
+
 PERFIL Y META
 - Si el usuario te da su nombre, oficio, teléfono, meta de ahorro o porcentaje a apartar, usa configurar_perfil.
 - Si pregunta por su meta o cuándo la cumplirá, usa ver_meta.
@@ -72,6 +83,9 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto
 
 # Una conversación por usuario (se guarda en memoria mientras el servidor está encendido)
 _conversaciones = {}
+# Recibos de los abonos que el agente registró en el último mensaje (la app muestra «Ver recibo»)
+_recibos = {}
+HERRAMIENTAS_CON_RECIBO = ("registrar_abono", "marcar_cobrado")
 
 
 def fecha_de_hoy() -> str:
@@ -85,6 +99,14 @@ def con_registro(usuario_id: str, herramienta):
     @functools.wraps(herramienta)
     def envoltura(*args, **kwargs):
         resultado = herramienta(*args, **kwargs)
+        if (herramienta.__name__ in HERRAMIENTAS_CON_RECIBO and isinstance(resultado, dict)
+                and resultado.get("ok") and resultado.get("abono_id")):
+            _recibos.setdefault(usuario_id, []).append({
+                "cobro_id": resultado["cobro_id"],
+                "abono_id": resultado["abono_id"],
+                "cliente": resultado.get("cliente", ""),
+                "numero": resultado.get("numero_recibo"),
+            })
         try:
             datos = json.dumps(kwargs, ensure_ascii=False, default=str)
             salida = json.dumps(resultado, ensure_ascii=False, default=str)
@@ -113,6 +135,7 @@ def obtener_conversacion(usuario_id: str):
 
 def responder(usuario_id: str, mensaje: str, archivo: Optional[bytes] = None, tipo_archivo: Optional[str] = None) -> str:
     """Envía el mensaje (y, si hay, una foto o audio) al agente y devuelve su respuesta."""
+    _recibos[usuario_id] = []
     texto = f"{fecha_de_hoy()} {mensaje or ''}".strip()
     if archivo:
         contenido = [types.Part.from_bytes(data=archivo, mime_type=tipo_archivo), texto]
@@ -120,3 +143,8 @@ def responder(usuario_id: str, mensaje: str, archivo: Optional[bytes] = None, ti
         contenido = texto
     respuesta = obtener_conversacion(usuario_id).send_message(contenido)
     return respuesta.text or "Listo."
+
+
+def tomar_recibos(usuario_id: str) -> list:
+    """Recibos de los abonos registrados en el último mensaje (y los borra de la memoria)."""
+    return _recibos.pop(usuario_id, [])

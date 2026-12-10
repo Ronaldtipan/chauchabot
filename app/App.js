@@ -1,5 +1,5 @@
 // ChauchaBot: app móvil. Decide qué pantalla mostrar según la sesión y el perfil.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
@@ -11,7 +11,9 @@ import { DMSans_700Bold } from '@expo-google-fonts/dm-sans/700Bold';
 import { SpaceGrotesk_600SemiBold } from '@expo-google-fonts/space-grotesk/600SemiBold';
 import { SpaceGrotesk_700Bold } from '@expo-google-fonts/space-grotesk/700Bold';
 
-import { obtenerPerfil } from './src/api';
+import { obtenerCobros, obtenerPerfil } from './src/api';
+import { alTocarRecordatorio, programarRecordatorios } from './src/recordatorios';
+import Recibo from './src/pantallas/Recibo';
 import { cerrarSesion, restaurarSesion } from './src/sesion';
 import { Boton } from './src/componentes/ui';
 import BarraInferior from './src/componentes/BarraInferior';
@@ -39,17 +41,43 @@ export default function App() {
   const [pestana, setPestana] = useState('chat');
   const [error, setError] = useState('');
   const [borrador, setBorrador] = useState('');
+  // Recibo abierto encima de todo: { cobroId, abonoId }
+  const [recibo, setRecibo] = useState(null);
   const teclado = useAlturaTeclado();
 
   const salir = useCallback(async () => {
     await cerrarSesion();
     setPerfil(null);
     setEditando(false);
+    setRecibo(null);
     setPestana('chat');
     setPantalla('login');
   }, []);
 
   const limpiarBorrador = useCallback(() => setBorrador(''), []);
+  const cerrarRecibo = useCallback(() => setRecibo(null), []);
+
+  // Recordatorios de cobro: se actualizan al abrir la app y después de cada respuesta del agente
+  const actualizarRecordatorios = useCallback(() => {
+    obtenerCobros()
+      .then((r) => programarRecordatorios(r.cobros || []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (pantalla === 'app') actualizarRecordatorios();
+  }, [pantalla, actualizarRecordatorios]);
+
+  // Al tocar un recordatorio, se abre la pestaña Cobros
+  useEffect(
+    () =>
+      alTocarRecordatorio(() => {
+        setRecibo(null);
+        setEditando(false);
+        setPestana('cobros');
+      }),
+    []
+  );
 
   const cargarPerfil = useCallback(async () => {
     setPantalla('cargando');
@@ -64,21 +92,26 @@ export default function App() {
     }
   }, [salir]);
 
-  // Botón «atrás» de Android: cierra la configuración o vuelve al chat antes de salir de la app
+  // Botón «atrás» de Android: cierra la configuración o vuelve al chat antes de salir de la app.
+  // Se registra una sola vez (lee el estado con una referencia): así las pantallas que se abren
+  // encima (recibo, abonos, detalle) siempre responden primero.
+  const estadoActual = useRef({});
+  estadoActual.current = { editando, pantalla, pestana };
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (editando) {
+      const { editando: abierta, pantalla: actual, pestana: activa } = estadoActual.current;
+      if (abierta) {
         setEditando(false);
         return true;
       }
-      if (pantalla === 'app' && pestana !== 'chat') {
+      if (actual === 'app' && activa !== 'chat') {
         setPestana('chat');
         return true;
       }
       return false;
     });
     return () => sub.remove();
-  }, [editando, pantalla, pestana]);
+  }, []);
 
   useEffect(() => {
     restaurarSesion().then((s) => (s ? cargarPerfil() : setPantalla('login')));
@@ -126,11 +159,13 @@ export default function App() {
             alVencerSesion={salir}
             borrador={borrador}
             alUsarBorrador={limpiarBorrador}
+            alVerRecibo={setRecibo}
+            alResponder={actualizarRecordatorios}
           />
         </View>
         {/* Estas pantallas se cargan de nuevo cada vez que se abren, así muestran lo último que hizo el agente */}
         {pestana === 'resumen' && <Resumen alVencerSesion={salir} />}
-        {pestana === 'cobros' && <Cobros alVencerSesion={salir} />}
+        {pestana === 'cobros' && <Cobros alVencerSesion={salir} alVerRecibo={setRecibo} />}
         {pestana === 'cotizar' && (
           <Cotizaciones
             alVencerSesion={salir}
@@ -141,7 +176,10 @@ export default function App() {
           />
         )}
         {/* Mientras el teclado está abierto se esconden las pestañas para dejarle espacio al chat */}
-        {teclado === 0 && !editando && <BarraInferior activa={pestana} alCambiar={setPestana} />}
+        {teclado === 0 && !editando && !recibo && <BarraInferior activa={pestana} alCambiar={setPestana} />}
+        {recibo && (
+          <Recibo cobroId={recibo.cobroId} abonoId={recibo.abonoId} alCerrar={cerrarRecibo} alVencerSesion={salir} />
+        )}
         {editando && (
           <View style={StyleSheet.absoluteFill}>
             <Configuracion
@@ -160,7 +198,8 @@ export default function App() {
     );
   }
 
-  const encabezadoOscuro = pantalla === 'login' || pantalla === 'cargando' || (pantalla === 'app' && !editando && pestana === 'chat');
+  const encabezadoOscuro =
+    pantalla === 'login' || pantalla === 'cargando' || (pantalla === 'app' && !editando && !recibo && pestana === 'chat');
 
   return (
     <SafeAreaProvider>

@@ -20,8 +20,8 @@ from firebase_admin import auth as firebase_auth
 from firebase_admin import firestore
 from pydantic import BaseModel, Field
 
-from agente import responder
-from herramientas import crear_herramientas, db, hoy
+from agente import responder, tomar_recibos
+from herramientas import FORMAS_PAGO, crear_herramientas, datos_recibo, datos_trabajador, db, hoy
 
 app = FastAPI(title="ChauchaBot API", description="Agente financiero para trabajadores independientes")
 
@@ -226,7 +226,8 @@ def chat(datos: Mensaje, authorization: Optional[str] = Header(None)):
     except Exception as error:
         raise error_del_agente(error)
     quedan = sumar_mensaje(uid)
-    return {"respuesta": respuesta, "quedan": quedan}
+    # recibos: abonos que el agente registró en este mensaje (la app muestra el botón «Ver recibo»)
+    return {"respuesta": respuesta, "quedan": quedan, "recibos": tomar_recibos(uid)}
 
 
 @app.post("/chat-archivo")
@@ -260,7 +261,7 @@ async def chat_archivo(
     except Exception as error:
         raise error_del_agente(error)
     quedan = sumar_mensaje(uid)
-    return {"respuesta": respuesta, "quedan": quedan}
+    return {"respuesta": respuesta, "quedan": quedan, "recibos": tomar_recibos(uid)}
 
 
 # ----------------------------------------------------------------------
@@ -346,6 +347,54 @@ def eliminar_cobro(cobro_id: str, authorization: Optional[str] = Header(None), u
     return resultado
 
 
+class NuevoAbono(BaseModel):
+    monto: float = Field(gt=0, le=100000)
+    fecha: Optional[str] = None  # AAAA-MM-DD; vacío = hoy
+    forma_pago: str = Field(default="efectivo", pattern="^(" + "|".join(FORMAS_PAGO) + ")$")
+    nota: str = Field(default="", max_length=60)
+
+
+@app.post("/cobros/{cobro_id}/abonos")
+def nuevo_abono(cobro_id: str, datos: NuevoAbono, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Registra un abono desde la app (sin gastar mensajes). También suma el ingreso."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["registrar_abono"](cobro_id, datos.monto, datos.fecha or "", datos.forma_pago, datos.nota)
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=400, detail=resultado.get("error", "No se pudo registrar el abono."))
+    return resultado
+
+
+@app.get("/cobros/{cobro_id}/abonos")
+def lista_abonos(cobro_id: str, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Historial de abonos de un cobro, con los datos del trabajador para el estado de cuenta en PDF."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["ver_abonos"](cobro_id)
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=404, detail=resultado.get("error", "No encontré ese cobro."))
+    resultado["trabajador"] = datos_trabajador(uid)
+    return resultado
+
+
+@app.delete("/cobros/{cobro_id}/abonos/{abono_id}")
+def eliminar_abono(cobro_id: str, abono_id: str, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Borra un abono registrado por error y quita su ingreso."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    resultado = herramientas_de(uid)["borrar_abono"](cobro_id, abono_id)
+    if not resultado.get("ok"):
+        raise HTTPException(status_code=400, detail=resultado.get("error", "No se pudo borrar el abono."))
+    return resultado
+
+
+@app.get("/cobros/{cobro_id}/abonos/{abono_id}/recibo")
+def recibo_abono(cobro_id: str, abono_id: str, authorization: Optional[str] = Header(None), usuario_id: Optional[str] = None):
+    """Datos del recibo de un abono; la app arma el PDF con ellos."""
+    uid, _ = usuario_actual(authorization, usuario_id)
+    datos = datos_recibo(uid, cobro_id, abono_id)
+    if not datos:
+        raise HTTPException(status_code=404, detail="No encontré ese abono.")
+    return datos
+
+
 @app.get("/movimientos")
 def ver_movimientos(
     desde: str,
@@ -384,5 +433,6 @@ def ver_una_cotizacion(numero: int, authorization: Optional[str] = Header(None),
         raise HTTPException(status_code=404, detail=f"No existe la cotización N.º {numero:03d}.")
     datos = doc.to_dict()
     datos.pop("creado", None)  # fecha interna, no hace falta en la app
+    datos["trabajador"] = datos_trabajador(uid)  # para el encabezado del PDF
     return datos
 
