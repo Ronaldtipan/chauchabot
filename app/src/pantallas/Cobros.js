@@ -7,6 +7,7 @@ import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { borrarCobro, cambiarFechaCobro, editarCobro, marcarCobrado, obtenerCobros } from '../api';
 import Pantalla, { Tarjeta } from '../componentes/Pantalla';
+import { AreaSobreTeclado } from '../componentes/teclado';
 import { Aviso, Boton, Campo } from '../componentes/ui';
 import { aISO, aNumero, diasHasta, dinero, fechaConDia, montoConDecimales } from '../formato';
 import { programarRecordatorios } from '../recordatorios';
@@ -375,8 +376,14 @@ export default function Cobros({ alVencerSesion, alVerRecibo }) {
         debe 30, me paga el viernes» o «Don José me abonó 40».
       </Text>
 
-      <Modal visible={!!editando} transparent animationType="fade" onRequestClose={() => !guardando && setEditando(null)}>
-        <View style={estilos.fondoModal}>
+      <Modal
+        visible={!!editando}
+        transparent
+        statusBarTranslucent
+        animationType="fade"
+        onRequestClose={() => !guardando && setEditando(null)}
+      >
+        <AreaSobreTeclado style={estilos.fondoModal}>
           <View style={estilos.tarjetaModal}>
             <Text style={estilos.tituloModal}>Corregir cobro</Text>
             <Campo
@@ -413,7 +420,7 @@ export default function Cobros({ alVencerSesion, alVerRecibo }) {
               <Boton titulo="Guardar" onPress={guardarEdicion} cargando={guardando} estilo={{ flex: 1 }} />
             </View>
           </View>
-        </View>
+        </AreaSobreTeclado>
       </Modal>
     </Pantalla>
   );

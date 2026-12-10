@@ -127,7 +127,8 @@ def error_del_agente(error: Exception) -> HTTPException:
     if "RESOURCE_EXHAUSTED" in texto or "429" in texto:
         return HTTPException(
             status_code=503,
-            detail="ChauchaBot llegó a su límite de uso por ahora. Intenta de nuevo más tarde.",
+            detail="Por hoy se acabó el uso gratis de la inteligencia artificial. Vuelve a escribir más tarde "
+            "(se renueva a las 3:00 a. m.). Mientras tanto puedes usar Resumen, Cobros y Cotizar.",
         )
     if "INVALID_ARGUMENT" in texto and ("mime" in texto.lower() or "audio" in texto.lower()):
         return HTTPException(

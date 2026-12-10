@@ -282,3 +282,38 @@ Otros cambios:
 - La vista previa del recibo en la app tiene el mismo diseño que el PDF.
 - `letras.js` convierte el monto a palabras (un dólar, veintiún, ciento un, mil…). Se probó con 34 montos.
 - Se revisó que cada PDF ocupe una sola hoja: el recibo en A5 y el estado de cuenta y la cotización en A4.
+
+## Día 6 (10 dic 2026): servidor en internet y APK final
+
+### Servidor en Render
+
+- El servidor se subió a **Render** (plan gratis) desde GitHub: https://chauchabot.onrender.com
+  - Root Directory `servidor`; se instala con `pip install -r requirements.txt` y arranca con `uvicorn main:app --host 0.0.0.0 --port $PORT`.
+  - Las claves van como variables de entorno en Render, nunca en GitHub. `firebase-key.json` va como «Secret File» en `/etc/secrets/`.
+  - `MODO_PRUEBAS=0`: en internet nadie entra sin iniciar sesión.
+  - Con «Auto-Deploy» activado, cada `git push` actualiza el servidor solo.
+  - El plan gratis se apaga después de 15 minutos sin uso y tarda unos 50 segundos en volver: abrir la dirección antes de presentar.
+- `requirements.txt` se guardó con `pip freeze` (versiones exactas). PowerShell lo había guardado en UTF-16 y se pasó a UTF-8.
+- La app apunta a la dirección de Render. Se armó el APK con EAS y se probó **sin Wi-Fi, con datos móviles**.
+
+### Problema 6: el teclado tapaba el chat en el APK
+
+- **Qué pasó:** en el APK, al escribir, el teclado tapaba la conversación y lo que se escribía. En Expo Go no pasaba.
+- **Causa:** en Expo Go la pantalla se achica sola cuando sale el teclado, pero en el APK la app ocupa toda la pantalla (*edge-to-edge*) y no se achica.
+- **Solución:** `AreaSobreTeclado` mide dónde empieza el teclado y cuánto tapa, y sube el contenido justo eso. Si la pantalla ya se achicó, no tapa nada y no se sube nada; así funciona en los dos casos. Se usa una vez para toda la app y otra en la ventana «Corregir cobro».
+
+### Problema 7: «llegó a su límite» con mensajes disponibles
+
+- **Qué pasó:** la app decía que quedaban 37 mensajes, pero el agente respondió que se llegó al límite.
+- **Causa:** no era el límite de 40 mensajes de ChauchaBot, sino la **cuota diaria gratis de Gemini** (500 pedidos por modelo, para todo el proyecto). Se gastó con todas las pruebas del día; cada mensaje que usa herramientas ocupa 2 o 3 pedidos. Se renueva a la medianoche del Pacífico (3:00 a. m. en Ecuador).
+- **Solución:**
+  - **Modelos de respaldo** (`GEMINI_MODELOS_RESPALDO`): si el modelo principal se queda sin cuota, el agente sigue con otro modelo, que tiene su propia cuota, y se lleva el texto de la conversación. A los 15 minutos vuelve a probar el principal.
+  - **No repite un mensaje que ya guardó algo:** si el agente alcanzó a usar una herramienta antes de quedarse sin cuota, no lo intenta con otro modelo, para no guardar dos veces.
+  - El aviso ahora explica que se acabó el uso gratis de la IA por hoy, a qué hora se renueva y que Resumen, Cobros y Cotizar siguen funcionando.
+- **Prueba:** con un Gemini falso se probó:
+  - el cambio de modelo cuando se acaba la cuota;
+  - que se salta un modelo de respaldo que no existe;
+  - la vuelta al principal;
+  - que no se repite un mensaje después de usar una herramienta;
+  - que un error que no es de cuota no cambia de modelo;
+  - el caso de todos los modelos sin cuota.

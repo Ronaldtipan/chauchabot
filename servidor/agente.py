@@ -3,6 +3,7 @@
 import functools
 import json
 import os
+import time
 from typing import Optional
 
 from google import genai
@@ -12,6 +13,11 @@ from herramientas import ahora, crear_herramientas
 
 cliente = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 MODELO = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+# Modelos de respaldo (separados por comas): se usan cuando el principal se queda sin cuota.
+# Cada modelo tiene su propia cuota diaria en el plan gratis de Gemini.
+RESPALDOS = [m.strip() for m in os.getenv("GEMINI_MODELOS_RESPALDO", "").split(",") if m.strip()]
+MODELOS = [MODELO] + [m for m in RESPALDOS if m != MODELO]
+ESPERA_SI_AGOTADO = 15 * 60  # segundos antes de volver a intentar un modelo sin cuota
 
 INSTRUCCIONES = """Eres ChauchaBot, un asistente financiero para trabajadores independientes de Quito, Ecuador:
 pintores, albañiles, electricistas, plomeros, costureras, técnicos y otros oficios.
@@ -83,6 +89,9 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto
 
 # Una conversación por usuario (se guarda en memoria mientras el servidor está encendido)
 _conversaciones = {}
+_modelo_de = {}           # con qué modelo va la conversación de cada usuario
+_agotado_hasta = {}       # modelo -> hasta cuándo no se vuelve a intentar (se quedó sin cuota)
+_herramientas_usadas = {}  # cuántas herramientas usó el agente en el mensaje actual
 # Recibos de los abonos que el agente registró en el último mensaje (la app muestra «Ver recibo»)
 _recibos = {}
 HERRAMIENTAS_CON_RECIBO = ("registrar_abono", "marcar_cobrado")
@@ -99,6 +108,7 @@ def con_registro(usuario_id: str, herramienta):
     @functools.wraps(herramienta)
     def envoltura(*args, **kwargs):
         resultado = herramienta(*args, **kwargs)
+        _herramientas_usadas[usuario_id] = _herramientas_usadas.get(usuario_id, 0) + 1
         if (herramienta.__name__ in HERRAMIENTAS_CON_RECIBO and isinstance(resultado, dict)
                 and resultado.get("ok") and resultado.get("abono_id")):
             _recibos.setdefault(usuario_id, []).append({
@@ -120,29 +130,72 @@ def con_registro(usuario_id: str, herramienta):
     return envoltura
 
 
-def obtener_conversacion(usuario_id: str):
-    if usuario_id not in _conversaciones:
-        _conversaciones[usuario_id] = cliente.chats.create(
-            model=MODELO,
-            config=types.GenerateContentConfig(
-                system_instruction=INSTRUCCIONES,
-                tools=[con_registro(usuario_id, h) for h in crear_herramientas(usuario_id)],
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=30),
-            ),
-        )
+def solo_texto(historial) -> list:
+    """Copia la conversación dejando solo el texto, para seguirla con otro modelo."""
+    limpio = []
+    for contenido in historial or []:
+        textos = [p.text for p in (contenido.parts or []) if getattr(p, "text", None)]
+        if textos:
+            limpio.append(types.Content(role=contenido.role, parts=[types.Part(text=t) for t in textos]))
+    return limpio
+
+
+def obtener_conversacion(usuario_id: str, modelo: str = MODELO):
+    """Conversación del usuario con ese modelo. Si cambia de modelo, se lleva lo que ya se habló."""
+    actual = _conversaciones.get(usuario_id)
+    if actual is not None and _modelo_de.get(usuario_id) == modelo:
+        return actual
+    historial = solo_texto(actual.get_history()) if actual is not None else []
+    _conversaciones[usuario_id] = cliente.chats.create(
+        model=modelo,
+        config=types.GenerateContentConfig(
+            system_instruction=INSTRUCCIONES,
+            tools=[con_registro(usuario_id, h) for h in crear_herramientas(usuario_id)],
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(maximum_remote_calls=30),
+        ),
+        history=historial,
+    )
+    _modelo_de[usuario_id] = modelo
     return _conversaciones[usuario_id]
 
 
+def sin_cuota(error: Exception) -> bool:
+    texto = str(error)
+    return "RESOURCE_EXHAUSTED" in texto or "429" in texto
+
+
 def responder(usuario_id: str, mensaje: str, archivo: Optional[bytes] = None, tipo_archivo: Optional[str] = None) -> str:
-    """Envía el mensaje (y, si hay, una foto o audio) al agente y devuelve su respuesta."""
+    """Envía el mensaje (y, si hay, una foto o audio) al agente y devuelve su respuesta.
+    Si el modelo principal se quedó sin cuota, prueba con los modelos de respaldo."""
     _recibos[usuario_id] = []
     texto = f"{fecha_de_hoy()} {mensaje or ''}".strip()
     if archivo:
         contenido = [types.Part.from_bytes(data=archivo, mime_type=tipo_archivo), texto]
     else:
         contenido = texto
-    respuesta = obtener_conversacion(usuario_id).send_message(contenido)
-    return respuesta.text or "Listo."
+
+    ultimo_error = None
+    for modelo in MODELOS:
+        if _agotado_hasta.get(modelo, 0) > time.time():
+            continue
+        _herramientas_usadas[usuario_id] = 0
+        try:
+            respuesta = obtener_conversacion(usuario_id, modelo).send_message(contenido)
+            return respuesta.text or "Listo."
+        except Exception as error:
+            es_respaldo = modelo != MODELO
+            no_existe = "NOT_FOUND" in str(error) or "404" in str(error)
+            if not (sin_cuota(error) or (es_respaldo and no_existe)):
+                raise
+            ultimo_error = error
+            _agotado_hasta[modelo] = time.time() + ESPERA_SI_AGOTADO
+            print(f"[agente] {modelo} no disponible ({'sin cuota' if sin_cuota(error) else 'no existe'}); "
+                  f"pruebo el siguiente modelo", flush=True)
+            # Si ya usó alguna herramienta (por ejemplo, guardó un gasto), no se repite el mensaje
+            # con otro modelo: se guardaría dos veces.
+            if _herramientas_usadas.get(usuario_id):
+                raise
+    raise ultimo_error or RuntimeError("RESOURCE_EXHAUSTED: ningún modelo tiene cuota disponible")
 
 
 def tomar_recibos(usuario_id: str) -> list:

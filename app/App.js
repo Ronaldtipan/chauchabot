@@ -17,7 +17,7 @@ import Recibo from './src/pantallas/Recibo';
 import { cerrarSesion, restaurarSesion } from './src/sesion';
 import { Boton } from './src/componentes/ui';
 import BarraInferior from './src/componentes/BarraInferior';
-import { useAlturaTeclado } from './src/componentes/teclado';
+import { AreaSobreTeclado, useAlturaTeclado } from './src/componentes/teclado';
 import Login from './src/pantallas/Login';
 import Configuracion from './src/pantallas/Configuracion';
 import Chat from './src/pantallas/Chat';
@@ -204,7 +204,8 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar style={encabezadoOscuro ? 'light' : 'dark'} />
-      {contenido}
+      {/* Toda la app se encoge cuando aparece el teclado, para que no tape lo que se escribe */}
+      <AreaSobreTeclado style={{ backgroundColor: colores.crema }}>{contenido}</AreaSobreTeclado>
     </SafeAreaProvider>
   );
 }
