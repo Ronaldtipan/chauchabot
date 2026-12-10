@@ -154,6 +154,8 @@ def crear_herramientas(usuario_id: str) -> list:
 
     def ver_balance(periodo: str) -> dict:
         """Calcula los ingresos, los gastos y la ganancia del trabajador en un periodo.
+        Con periodo "mes" también dice si la ganancia alcanza para sus gastos fijos del mes
+        (arriendo, comida, luz...), cuánto le falta o cuánto le sobra.
 
         Args:
             periodo: "hoy", "semana" (los últimos 7 días, contando hoy) o "mes" (los últimos 30 días, contando hoy).
@@ -179,14 +181,39 @@ def crear_herramientas(usuario_id: str) -> list:
                 gastos += m["monto"]
                 por_categoria[m["categoria"]] = redondear(por_categoria.get(m["categoria"], 0) + m["monto"])
 
-        return {
+        ganancia = redondear(ingresos - gastos)
+        resultado = {
             "periodo": periodo,
             "desde": desde.date().isoformat(),
             "hasta": hoy().isoformat(),
             "ingresos": redondear(ingresos),
             "gastos": redondear(gastos),
-            "ganancia": redondear(ingresos - gastos),
+            "ganancia": ganancia,
             "gastos_por_categoria": por_categoria,
+        }
+        if periodo == "mes":
+            resultado["gastos_fijos"] = cubrir_gastos_fijos(ganancia)
+        return resultado
+
+    def cubrir_gastos_fijos(ganancia: float) -> Optional[dict]:
+        """Compara la ganancia del mes con los gastos fijos que el trabajador puso en Configuración."""
+        fijos = []
+        for g in leer_perfil().get("gastos_fijos") or []:
+            try:
+                monto = redondear(float(g.get("monto") or 0))
+            except (TypeError, ValueError):
+                continue
+            if monto > 0:
+                fijos.append({"concepto": str(g.get("concepto", "")).strip() or "Gasto fijo", "monto": monto})
+        if not fijos:
+            return None
+        total = redondear(sum(g["monto"] for g in fijos))
+        return {
+            "detalle": fijos,
+            "total": total,
+            "cubierto": redondear(min(max(ganancia, 0), total)),
+            "falta": redondear(max(0, total - ganancia)),
+            "sobra": redondear(max(0, ganancia - total)),
         }
 
     def ver_ultimos_movimientos(cantidad: int) -> dict:

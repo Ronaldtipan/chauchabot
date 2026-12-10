@@ -117,6 +117,9 @@ export default function Resumen({ alVencerSesion }) {
             </View>
           </View>
 
+          {/* Gastos fijos: solo en la vista Mes */}
+          {periodo === 'mes' && <GastosFijos fijos={balance.gastos_fijos} />}
+
           {/* Meta de ahorro */}
           <Tarjeta>
             <View style={estilos.filaEntre}>
@@ -210,7 +213,47 @@ export default function Resumen({ alVencerSesion }) {
   );
 }
 
+// ¿La ganancia de los últimos 30 días alcanza para los gastos fijos que el trabajador puso en Configuración?
+function GastosFijos({ fijos }) {
+  if (!fijos) {
+    return (
+      <Tarjeta>
+        <Text style={estilos.subtitulo}>Gastos fijos del mes</Text>
+        <Text style={estilos.nota}>
+          Pon tus gastos fijos (arriendo, luz, comida…) tocando ⚙️ en el chat y aquí verás si lo que ganas te alcanza.
+        </Text>
+      </Tarjeta>
+    );
+  }
+  const avance = fijos.total ? Math.min(100, (fijos.cubierto / fijos.total) * 100) : 0;
+  const listo = fijos.falta === 0;
+  return (
+    <Tarjeta>
+      <View style={estilos.filaEntre}>
+        <Text style={estilos.subtitulo}>Gastos fijos del mes</Text>
+        <Text style={[estilos.chipFecha, !listo && estilos.chipFalta]}>{listo ? 'Cubiertos' : `${Math.floor(avance)} %`}</Text>
+      </View>
+      <Text style={estilos.metaValor}>
+        {dinero(fijos.cubierto)} <Text style={estilos.metaDe}>de {dinero(fijos.total)}</Text>
+      </Text>
+      <View style={estilos.barraFondo}>
+        <View style={[estilos.barraMeta, { width: `${avance}%` }]} />
+      </View>
+      <Text style={estilos.detalleFijos} numberOfLines={2}>
+        {fijos.detalle.map((g) => `${g.concepto} ${dinero(g.monto)}`).join(' · ')}
+      </Text>
+      <Text style={estilos.nota}>
+        {listo
+          ? `Tu ganancia del mes ya cubre tus gastos fijos. Te sobran ${dinero(fijos.sobra)}.`
+          : `Para cubrir tus gastos fijos te faltan ${dinero(fijos.falta)} de ganancia este mes.`}
+      </Text>
+    </Tarjeta>
+  );
+}
+
 const estilos = StyleSheet.create({
+  detalleFijos: { fontFamily: letras.normal, fontSize: 13, color: colores.gris, marginTop: 8 },
+  chipFalta: { color: '#8A5A12', backgroundColor: '#FCE9C8' },
   periodos: { flexDirection: 'row', marginBottom: 8 },
   ganancia: { backgroundColor: colores.oscuro, borderRadius: 20, padding: 18, marginBottom: 14 },
   gananciaTitulo: { fontFamily: letras.media, fontSize: 14, color: colores.verdeClaro },

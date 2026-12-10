@@ -317,3 +317,12 @@ Otros cambios:
   - que no se repite un mensaje después de usar una herramienta;
   - que un error que no es de cuota no cambia de modelo;
   - el caso de todos los modelos sin cuota.
+
+### Gastos fijos del mes con uso
+
+- **Qué pasaba:** en «Cuéntanos de ti» se pedían los gastos fijos (transporte, comida, arriendo…), pero no se usaban en ningún lado.
+- **Ahora:**
+  - En **Resumen › Mes** hay una tarjeta «Gastos fijos del mes» que compara la ganancia de los últimos 30 días con el total de gastos fijos: cuánto ya está cubierto, una barra de avance y cuánto falta o cuánto sobra.
+  - El agente responde «¿ya cubrí mis gastos del mes?» con `ver_balance("mes")`, que ahora trae ese cálculo. No se agregó una herramienta nueva (siguen siendo 27).
+  - Los gastos fijos no se restan de la ganancia, para no contar dos veces lo que el trabajador ya anota en el chat; solo se comparan.
+- **Prueba:** sin gastos fijos (no sale el cálculo), ganancia menor, mayor y negativa, datos guardados mal, y la ruta `/resumen`.

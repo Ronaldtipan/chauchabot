@@ -271,7 +271,8 @@ export default function Configuracion({ perfil = {}, esPrimeraVez, alGuardar, al
           ))}
         </View>
 
-        <Text style={estilos.seccion}>Gastos fijos del mes</Text>
+        <Text style={[estilos.seccion, { marginBottom: 4 }]}>Gastos fijos del mes</Text>
+        <Text style={estilos.ayuda}>Lo que pagas cada mes sí o sí. En Resumen › Mes verás si lo que ganas te alcanza.</Text>
         {gastos.map((g, i) => (
           <View key={i} style={estilos.filaGasto}>
             <Campo
@@ -344,5 +345,6 @@ const estilos = StyleSheet.create({
   errorSuelto: { fontFamily: letras.media, fontSize: 13, color: colores.rojo, marginTop: 4, marginBottom: 8 },
   filaGasto: { flexDirection: 'row', alignItems: 'flex-start' },
   agregar: { fontFamily: letras.negrita, fontSize: 15, color: colores.verde },
+  ayuda: { fontFamily: letras.normal, fontSize: 13.5, color: colores.gris, lineHeight: 19, marginBottom: 12 },
   cerrar: { fontFamily: letras.media, fontSize: 15, color: colores.rojo },
 });
